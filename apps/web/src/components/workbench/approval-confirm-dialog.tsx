@@ -30,12 +30,14 @@ import {
 } from "@/lib/format";
 import { useResolveApprovalBatch } from "@/services/queries/cleanup";
 import { pendingApprovalsQueryOptions, tuulikQueryKeys } from "@/services/queries/workbench";
-import type {
-  ApprovalBatchDecision,
-  ApprovalProposalSummary,
-  ApprovalResolutionItem,
+import {
+  isTauriRuntime,
+  type ApprovalBatchDecision,
+  type ApprovalProposalSummary,
+  type ApprovalResolutionItem,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { ActionConfirmPreview } from "./action-confirm-preview";
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -53,6 +55,15 @@ export interface ApprovalConfirmDialogProps {
   onRefetch: () => void;
 }
 
+export interface ApprovalReviewViewProps {
+  mode: "dialog" | "window";
+  onClose: () => void;
+  proposals: ApprovalProposalSummary[] | undefined;
+  isLoading: boolean;
+  error: Error | null;
+  onRefetch: () => void;
+}
+
 export function ApprovalConfirmDialog({
   open,
   onOpenChange,
@@ -64,8 +75,9 @@ export function ApprovalConfirmDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {open ? (
-        <ApprovalConfirmDialogBody
-          onOpenChange={onOpenChange}
+        <ApprovalReviewView
+          mode="dialog"
+          onClose={() => onOpenChange(false)}
           proposals={proposals}
           isLoading={isLoading}
           error={error}
@@ -76,13 +88,14 @@ export function ApprovalConfirmDialog({
   );
 }
 
-function ApprovalConfirmDialogBody({
-  onOpenChange,
+export function ApprovalReviewView({
+  mode,
+  onClose,
   proposals,
   isLoading,
   error,
   onRefetch,
-}: Omit<ApprovalConfirmDialogProps, "open">) {
+}: ApprovalReviewViewProps) {
   const { t } = useTranslation("dialogs");
   const resolveMutation = useResolveApprovalBatch();
 
@@ -221,7 +234,7 @@ function ApprovalConfirmDialogBody({
         const remainingCount = proposalList.filter((item) => !nextResolved.has(item.id)).length;
 
         if (remainingCount === 0) {
-          onOpenChange(false);
+          onClose();
         }
 
         return;
@@ -258,12 +271,16 @@ function ApprovalConfirmDialogBody({
     }
   };
 
-  return (
-    <DialogContent className="sm:max-w-xl" data-testid="approval-confirm-dialog">
-      <DialogHeader>
+  const headerContent = (
+    <>
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldAlertIcon className="size-4 text-destructive" aria-hidden="true" />
-          <DialogTitle>{t("approvalsSheet.title")}</DialogTitle>
+          {mode === "dialog" ? (
+            <DialogTitle>{t("approvalsSheet.title")}</DialogTitle>
+          ) : (
+            <h1 className="text-base font-semibold tracking-tight">{t("approvalsSheet.title")}</h1>
+          )}
           {visibleProposals.length > 0 && (
             <Badge variant="destructive" className="text-[11px]">
               {t("approvalsSheet.pendingCount", {
@@ -272,284 +289,325 @@ function ApprovalConfirmDialogBody({
             </Badge>
           )}
         </div>
+      </div>
+      {mode === "dialog" ? (
         <DialogDescription>{t("approvalsSheet.description")}</DialogDescription>
-      </DialogHeader>
+      ) : (
+        <p className="text-xs text-muted-foreground">{t("approvalsSheet.description")}</p>
+      )}
+    </>
+  );
 
-      <DialogBody className="flex flex-col gap-3">
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
-          {t("approvalsSheet.guardNote")}
-        </div>
+  const bodyContent = (
+    <>
+      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+        {t("approvalsSheet.guardNote")}
+      </div>
 
-        {submitError && (
-          <Alert variant="destructive">
-            <AlertTriangleIcon className="size-4" />
-            <AlertTitle>{t("approvalsSheet.submitErrorTitle")}</AlertTitle>
-            <AlertDescription>{submitError}</AlertDescription>
-          </Alert>
-        )}
+      {submitError && (
+        <Alert variant="destructive">
+          <AlertTriangleIcon className="size-4" />
+          <AlertTitle>{t("approvalsSheet.submitErrorTitle")}</AlertTitle>
+          <AlertDescription>{submitError}</AlertDescription>
+        </Alert>
+      )}
 
-        {lastResults && lastResults.length > 0 && (
-          <section
-            aria-label={t("approvalsSheet.resultsAriaLabel")}
-            className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium">{t("approvalsSheet.resultsTitle")}</span>
-              <Button type="button" size="xs" variant="ghost" onClick={() => setLastResults(null)}>
-                {t("approvalsSheet.collapseResults")}
-              </Button>
-            </div>
-            <ul className="flex flex-col gap-1.5">
-              {lastResults.map((item) => {
-                const ok = item.status !== "failed";
-                const label = proposalTitleById.get(item.proposalId) ?? item.proposalId;
-
-                return (
-                  <li
-                    key={item.proposalId}
-                    className="flex items-start gap-2 rounded-md border bg-background px-2.5 py-2 text-xs"
-                  >
-                    {ok ? (
-                      <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
-                      <XCircleIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium">{label}</span>
-                        <Badge
-                          variant={ok ? "secondary" : "destructive"}
-                          className="shrink-0 text-[10px]"
-                        >
-                          {getResolutionLabel(item.status)}
-                        </Badge>
-                      </div>
-                      {item.message && (
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">{item.message}</p>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        )}
-
-        {isBatch && (
-          <div
-            role="toolbar"
-            aria-label={t("approvalsSheet.toolbarAriaLabel")}
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2"
-          >
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={resolveMutation.isPending}
-                onClick={handleSelectAll}
-              >
-                {t("approvalsSheet.selectAll")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={resolveMutation.isPending}
-                onClick={handleInvertSelection}
-              >
-                {t("approvalsSheet.invertSelection")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={resolveMutation.isPending || selectedVisible.length === 0}
-                onClick={handleClearSelection}
-              >
-                {t("approvalsSheet.clearSelection")}
-              </Button>
-            </div>
-            <span className="text-xs text-muted-foreground">
-              {t("approvalsSheet.selectedSummary", {
-                selected: selectedVisible.length,
-                total: visibleProposals.length,
-              })}
-            </span>
+      {lastResults && lastResults.length > 0 && (
+        <section
+          aria-label={t("approvalsSheet.resultsAriaLabel")}
+          className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium">{t("approvalsSheet.resultsTitle")}</span>
+            <Button type="button" size="xs" variant="ghost" onClick={() => setLastResults(null)}>
+              {t("approvalsSheet.collapseResults")}
+            </Button>
           </div>
-        )}
-
-        {isLoading ? (
-          <div className="flex flex-col gap-2 py-2" aria-label={t("approvalsSheet.loadingLabel")}>
-            <div className="h-24 animate-pulse rounded-lg border bg-muted/40" />
-            <div className="h-24 animate-pulse rounded-lg border bg-muted/30" />
-          </div>
-        ) : error ? (
-          <Alert variant="destructive">
-            <AlertTriangleIcon className="size-4" />
-            <AlertTitle>{t("approvalsSheet.loadErrorTitle")}</AlertTitle>
-            <AlertDescription className="flex flex-col gap-2">
-              <span>{error.message || t("approvalsSheet.loadErrorFallback")}</span>
-              <div>
-                <Button type="button" size="xs" variant="outline" onClick={onRefetch}>
-                  <RefreshCwIcon className="mr-1.5 size-3" />
-                  {t("approvalsSheet.refetch")}
-                </Button>
-              </div>
-            </AlertDescription>
-          </Alert>
-        ) : visibleProposals.length === 0 ? (
-          <div className="rounded-lg border border-dashed px-4 py-8 text-center">
-            <p className="text-sm font-medium">{t("approvalsSheet.emptyTitle")}</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {t("approvalsSheet.emptyDescription")}
-            </p>
-          </div>
-        ) : (
-          <ul className="flex flex-col gap-3">
-            {visibleProposals.map((proposal) => {
-              const isSelected = effectiveSelectedIds.has(proposal.id);
-              const destructive = isDestructiveApprovalKind(proposal.kind);
+          <ul className="flex flex-col gap-1.5">
+            {lastResults.map((item) => {
+              const ok = item.status !== "failed";
+              const label = proposalTitleById.get(item.proposalId) ?? item.proposalId;
 
               return (
                 <li
-                  key={proposal.id}
-                  className="flex flex-col gap-2.5 rounded-lg border bg-card p-3.5"
+                  key={item.proposalId}
+                  className="flex items-start gap-2 rounded-md border bg-background px-2.5 py-2 text-xs"
                 >
-                  <div className="flex items-start gap-2.5">
-                    {isBatch && (
-                      <Checkbox
-                        aria-label={t("approvalsSheet.selectProposalAria", {
-                          title: proposal.title,
-                        })}
-                        checked={isSelected}
-                        disabled={resolveMutation.isPending}
-                        onCheckedChange={() => toggleSelected(proposal.id)}
-                        className="mt-0.5"
-                      />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge
-                          variant={destructive ? "destructive" : "secondary"}
-                          className="text-[11px]"
-                        >
-                          {getKindLabel(proposal.kind)}
-                        </Badge>
-                        <Badge variant="outline" className="text-[11px]">
-                          {t("approvalsSheet.affectedCount", {
-                            count: proposal.affectedCount,
-                          })}
-                        </Badge>
-                        <span className="text-[11px] text-muted-foreground">
-                          {t("approvalsSheet.sourceLabel")}
-                          {getSourceLabel(proposal.source)}
-                        </span>
-                        {proposal.scheduledWindow && (
-                          <span className="text-[11px] text-muted-foreground">
-                            {t("approvalsSheet.scheduledWindowLabel")}
-                            {formatApprovalWindow(proposal.scheduledWindow)}
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1.5 text-sm leading-snug font-medium">{proposal.title}</p>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        {t("approvalsSheet.createdAt", {
-                          time: formatRelativeTime(proposal.createdAt),
-                        })}
-                      </p>
+                  {ok ? (
+                    <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <XCircleIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium">{label}</span>
+                      <Badge
+                        variant={ok ? "secondary" : "destructive"}
+                        className="shrink-0 text-[10px]"
+                      >
+                        {getResolutionLabel(item.status)}
+                      </Badge>
                     </div>
-                  </div>
-
-                  <Input
-                    value={notesById[proposal.id] ?? ""}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setNotesById((prev) => ({
-                        ...prev,
-                        [proposal.id]: value,
-                      }));
-                    }}
-                    disabled={resolveMutation.isPending}
-                    aria-label={t("approvalsSheet.noteAria", {
-                      title: proposal.title,
-                    })}
-                    placeholder={t("approvalsSheet.notePlaceholder")}
-                    className="h-8 text-xs"
-                  />
-
-                  <div
-                    role="group"
-                    aria-label={t("approvalsSheet.decisionGroupAria", {
-                      title: proposal.title,
-                    })}
-                    className="flex flex-wrap items-center justify-end gap-2"
-                  >
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={resolveMutation.isPending}
-                      onClick={() => {
-                        void submitDecisions([proposal], false);
-                      }}
-                    >
-                      {t("approvalsSheet.reject")}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={destructive ? "destructive" : "default"}
-                      disabled={resolveMutation.isPending}
-                      onClick={() => {
-                        void submitDecisions([proposal], true);
-                      }}
-                    >
-                      {t("approvalsSheet.approve")}
-                    </Button>
+                    {item.message && (
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">{item.message}</p>
+                    )}
                   </div>
                 </li>
               );
             })}
           </ul>
-        )}
-      </DialogBody>
+        </section>
+      )}
 
       {isBatch && (
-        <DialogFooter className="sm:items-center sm:justify-between">
-          <span className="text-xs text-muted-foreground">
-            {selectedVisible.length > 0
-              ? t("approvalsSheet.selectedSummary", {
-                  selected: selectedVisible.length,
-                  total: visibleProposals.length,
-                })
-              : t("approvalsSheet.footerEmpty")}
-          </span>
-          <div className="flex flex-wrap items-center justify-end gap-2">
+        <div
+          role="toolbar"
+          aria-label={t("approvalsSheet.toolbarAriaLabel")}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
-              size="sm"
+              size="xs"
               variant="outline"
-              disabled={resolveMutation.isPending || selectedVisible.length === 0}
-              onClick={() => {
-                void submitDecisions(selectedVisible, false);
-              }}
+              disabled={resolveMutation.isPending}
+              onClick={handleSelectAll}
             >
-              {t("approvalsSheet.rejectSelected")}
+              {t("approvalsSheet.selectAll")}
             </Button>
             <Button
               type="button"
-              size="sm"
-              variant="destructive"
-              disabled={resolveMutation.isPending || selectedVisible.length === 0}
-              onClick={() => {
-                void submitDecisions(selectedVisible, true);
-              }}
+              size="xs"
+              variant="outline"
+              disabled={resolveMutation.isPending}
+              onClick={handleInvertSelection}
             >
-              {t("approvalsSheet.approveSelected")}
+              {t("approvalsSheet.invertSelection")}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={resolveMutation.isPending || selectedVisible.length === 0}
+              onClick={handleClearSelection}
+            >
+              {t("approvalsSheet.clearSelection")}
             </Button>
           </div>
-        </DialogFooter>
+          <span className="text-xs text-muted-foreground">
+            {t("approvalsSheet.selectedSummary", {
+              selected: selectedVisible.length,
+              total: visibleProposals.length,
+            })}
+          </span>
+        </div>
+      )}
+
+      {isLoading ? (
+        <div className="flex flex-col gap-2 py-2" aria-label={t("approvalsSheet.loadingLabel")}>
+          <div className="h-24 animate-pulse rounded-lg border bg-muted/40" />
+          <div className="h-24 animate-pulse rounded-lg border bg-muted/30" />
+        </div>
+      ) : error ? (
+        <Alert variant="destructive">
+          <AlertTriangleIcon className="size-4" />
+          <AlertTitle>{t("approvalsSheet.loadErrorTitle")}</AlertTitle>
+          <AlertDescription className="flex flex-col gap-2">
+            <span>{error.message || t("approvalsSheet.loadErrorFallback")}</span>
+            <div>
+              <Button type="button" size="xs" variant="outline" onClick={onRefetch}>
+                <RefreshCwIcon className="mr-1.5 size-3" />
+                {t("approvalsSheet.refetch")}
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      ) : visibleProposals.length === 0 ? (
+        <div className="rounded-lg border border-dashed px-4 py-8 text-center">
+          <p className="text-sm font-medium">{t("approvalsSheet.emptyTitle")}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("approvalsSheet.emptyDescription")}
+          </p>
+        </div>
+      ) : (
+        <ul className="flex flex-col gap-3">
+          {visibleProposals.map((proposal) => {
+            const isSelected = effectiveSelectedIds.has(proposal.id);
+            const destructive = isDestructiveApprovalKind(proposal.kind);
+
+            return (
+              <li
+                key={proposal.id}
+                className="flex flex-col gap-2.5 rounded-lg border bg-card p-3.5"
+              >
+                <div className="flex items-start gap-2.5">
+                  {isBatch && (
+                    <Checkbox
+                      aria-label={t("approvalsSheet.selectProposalAria", {
+                        title: proposal.title,
+                      })}
+                      checked={isSelected}
+                      disabled={resolveMutation.isPending}
+                      onCheckedChange={() => toggleSelected(proposal.id)}
+                      className="mt-0.5"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={destructive ? "destructive" : "secondary"}
+                        className="text-[11px]"
+                      >
+                        {getKindLabel(proposal.kind)}
+                      </Badge>
+                      <Badge variant="outline" className="text-[11px]">
+                        {t("approvalsSheet.affectedCount", {
+                          count: proposal.affectedCount,
+                        })}
+                      </Badge>
+                      <span className="text-[11px] text-muted-foreground">
+                        {t("approvalsSheet.sourceLabel")}
+                        {getSourceLabel(proposal.source)}
+                      </span>
+                      {proposal.scheduledWindow && (
+                        <span className="text-[11px] text-muted-foreground">
+                          {t("approvalsSheet.scheduledWindowLabel")}
+                          {formatApprovalWindow(proposal.scheduledWindow)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1.5 text-sm leading-snug font-medium">{proposal.title}</p>
+                    {proposal.payloadPreview && (
+                      <div className="mt-2">
+                        <ActionConfirmPreview
+                          actionKind={String(proposal.kind)}
+                          payload={proposal.payloadPreview}
+                        />
+                      </div>
+                    )}
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      {t("approvalsSheet.createdAt", {
+                        time: formatRelativeTime(proposal.createdAt),
+                      })}
+                    </p>
+                  </div>
+                </div>
+
+                <Input
+                  value={notesById[proposal.id] ?? ""}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setNotesById((prev) => ({
+                      ...prev,
+                      [proposal.id]: value,
+                    }));
+                  }}
+                  disabled={resolveMutation.isPending}
+                  aria-label={t("approvalsSheet.noteAria", {
+                    title: proposal.title,
+                  })}
+                  placeholder={t("approvalsSheet.notePlaceholder")}
+                  className="h-8 text-xs"
+                />
+
+                <div
+                  role="group"
+                  aria-label={t("approvalsSheet.decisionGroupAria", {
+                    title: proposal.title,
+                  })}
+                  className="flex flex-wrap items-center justify-end gap-2"
+                >
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={resolveMutation.isPending}
+                    onClick={() => {
+                      void submitDecisions([proposal], false);
+                    }}
+                  >
+                    {t("approvalsSheet.reject")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={destructive ? "destructive" : "default"}
+                    disabled={resolveMutation.isPending}
+                    onClick={() => {
+                      void submitDecisions([proposal], true);
+                    }}
+                  >
+                    {t("approvalsSheet.approve")}
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
+  );
+
+  const footerContent = isBatch ? (
+    <>
+      <span className="text-xs text-muted-foreground">
+        {selectedVisible.length > 0
+          ? t("approvalsSheet.selectedSummary", {
+              selected: selectedVisible.length,
+              total: visibleProposals.length,
+            })
+          : t("approvalsSheet.footerEmpty")}
+      </span>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={resolveMutation.isPending || selectedVisible.length === 0}
+          onClick={() => {
+            void submitDecisions(selectedVisible, false);
+          }}
+        >
+          {t("approvalsSheet.rejectSelected")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          disabled={resolveMutation.isPending || selectedVisible.length === 0}
+          onClick={() => {
+            void submitDecisions(selectedVisible, true);
+          }}
+        >
+          {t("approvalsSheet.approveSelected")}
+        </Button>
+      </div>
+    </>
+  ) : null;
+
+  if (mode === "window") {
+    return (
+      <div
+        data-testid="approval-review-window"
+        className="flex h-screen flex-col overflow-hidden bg-background text-foreground"
+      >
+        <header className="shrink-0 space-y-1 border-b px-5 py-4">{headerContent}</header>
+        <main className="flex flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">{bodyContent}</main>
+        {footerContent && (
+          <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-background px-5 py-3">
+            {footerContent}
+          </footer>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <DialogContent className="sm:max-w-xl" data-testid="approval-confirm-dialog">
+      <DialogHeader>{headerContent}</DialogHeader>
+      <DialogBody className="flex flex-col gap-3">{bodyContent}</DialogBody>
+      {footerContent && (
+        <DialogFooter className="sm:items-center sm:justify-between">{footerContent}</DialogFooter>
       )}
     </DialogContent>
   );
@@ -562,15 +620,23 @@ function ApprovalConfirmDialogBody({
  */
 export function GlobalApprovalDialogHost() {
   const transport = useTuulikTransport();
+  const isDedicatedWindowMode = transport.mode === "tauri" || isTauriRuntime();
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState<boolean>(() => Boolean(consumePendingApprovalReviewWake()));
+
+  const [open, setOpen] = useState<boolean>(() =>
+    isDedicatedWindowMode ? false : Boolean(consumePendingApprovalReviewWake()),
+  );
 
   const approvalsQuery = useQuery({
     ...pendingApprovalsQueryOptions(transport),
-    enabled: open,
+    enabled: !isDedicatedWindowMode && open,
   });
 
   useEffect(() => {
+    if (isDedicatedWindowMode) {
+      return;
+    }
+
     let cancelled = false;
 
     const unsubWake = subscribeApprovalReviewRequested((_wake) => {
@@ -606,7 +672,11 @@ export function GlobalApprovalDialogHost() {
       unsubWake();
       unsubOpen();
     };
-  }, [queryClient, transport]);
+  }, [isDedicatedWindowMode, queryClient, transport]);
+
+  if (isDedicatedWindowMode) {
+    return null;
+  }
 
   return (
     <ApprovalConfirmDialog

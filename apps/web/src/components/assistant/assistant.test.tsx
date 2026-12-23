@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AssistantMessage, MessageTranslation, ThreadMessageItem } from "@/services/transport";
 import { TransportProvider } from "@/services/transport/context";
@@ -22,6 +22,8 @@ import {
 } from "@/components/ai/message-scroller";
 import { PromptInput } from "@/components/ai/prompt-input";
 import { Suggestion, Suggestions } from "@/components/ai/suggestion";
+import { ActionConfirmPreview } from "@/components/workbench/action-confirm-preview";
+import { ApprovalConfirmDialog } from "@/components/workbench/approval-confirm-dialog";
 import {
   getNativeLanguageLabel,
   resolveInitialThreadExpandedSet,
@@ -34,9 +36,15 @@ import { TUULIK_A2UI_CATALOG_ID } from "./a2ui-tuulik-catalog";
 import { AssistantDock } from "./assistant-dock";
 import { AssistantMarkdown } from "./assistant-markdown";
 import AssistantPanel from "./assistant-panel";
-import { deriveAssistantRunStatus } from "./assistant-run-status";
+import { deriveAssistantRunStatus, formatAssistantToolLabel } from "./assistant-run-status";
 import { applyAssistantStreamEvent, splitOtpPlaceholders } from "./assistant-stream-reducer";
-import { validateA2uiSurfaceMessages } from "./a2ui-validation";
+import { extractErrorMessage } from "@/lib/error";
+import { extractA2uiValidationMeta } from "@/lib/logger";
+import { isDataRecord, isString } from "@/lib/utils";
+import {
+  normalizeAndValidateA2uiSurfaceMessages,
+  validateA2uiSurfaceMessages,
+} from "./a2ui-validation";
 
 function baseAssistantMessage(overrides: Partial<AssistantMessage> = {}): AssistantMessage {
   return {
@@ -1013,6 +1021,7 @@ describe("assistant stream reducer & OTP echo parsing", () => {
           targetCategoryId: "finance",
           urgency: "digest",
         },
+        confirmedInUi: true,
       });
     });
 
@@ -1171,7 +1180,7 @@ describe("assistant stream reducer & OTP echo parsing", () => {
 
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    const { container } = render(
+    render(
       <QueryClientProvider client={queryClient}>
         <TransportProvider transport={transport}>
           <TooltipProvider>
@@ -1194,7 +1203,1914 @@ describe("assistant stream reducer & OTP echo parsing", () => {
         }),
       );
     });
-    expect(container).toBeEmptyDOMElement();
+    expect(screen.getByTestId("a2ui-render-error")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "AI 修复" })).toBeInTheDocument();
     warnSpy.mockRestore();
+  });
+
+  it("[TC-006] renders Text h3/body with extra unknown fields and rich Markdown instead of plain text", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+
+    const diagSpy = vi
+      .spyOn(transport, "reportDiagnosticEvent")
+      .mockResolvedValue({ accepted: true, droppedReason: null });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const messages = [
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "surf-tc-006",
+          catalogId: TUULIK_A2UI_CATALOG_ID,
+        },
+      },
+      {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "surf-tc-006",
+          components: [
+            {
+              id: "root",
+              component: "Column",
+              children: ["heading_1", "body_1"],
+              extraLayoutAttr: "ok",
+            },
+            {
+              id: "heading_1",
+              component: "Text",
+              variant: "h3",
+              text: "重要摘要标题",
+              style: "bold",
+              usageHint: "title",
+            },
+            {
+              id: "body_1",
+              component: "Text",
+              variant: "body",
+              text: "**加粗重点**\n\n- 第一条\n- [查看示例](https://example.com) [[OTP:msg-otp-9]]",
+              extraField: true,
+            },
+          ],
+        },
+      },
+    ];
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost surfaceId="surf-tc-006" messages={messages} maskOtpInDisplay={true} />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { level: 3, name: "重要摘要标题" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("加粗重点").tagName).toBe("STRONG");
+    expect(screen.getByRole("link", { name: "查看示例" })).toHaveAttribute(
+      "href",
+      "https://example.com",
+    );
+    expect(screen.getByTestId("otp-echo-msg-otp-9")).toHaveTextContent("••••••");
+    expect(diagSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it("[TC-007] renders Button for standard v1.0 child+event and LLM shorthand label+action shapes", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+    const onOpenComposeDraft = vi.fn();
+
+    const execSpy = vi.spyOn(transport, "executeAssistantA2uiAction").mockResolvedValue({
+      status: "executed",
+      message: "ok",
+      undoToken: null,
+    });
+
+    const diagSpy = vi
+      .spyOn(transport, "reportDiagnosticEvent")
+      .mockResolvedValue({ accepted: true, droppedReason: null });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const stdMessages = [
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "surf-tc-007-std",
+          catalogId: TUULIK_A2UI_CATALOG_ID,
+        },
+      },
+      {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "surf-tc-007-std",
+          components: [
+            {
+              id: "root",
+              component: "Column",
+              children: ["btn_std", "btn_str_action"],
+            },
+            {
+              id: "btn_std",
+              component: "Button",
+              child: "btn_std_lbl",
+              variant: "primary",
+              action: {
+                event: {
+                  name: "archive_messages",
+                  context: { messageIds: ["m-std"] },
+                },
+              },
+            },
+            { id: "btn_std_lbl", component: "Text", text: "标准按钮" },
+            {
+              id: "btn_str_action",
+              component: "Button",
+              label: "字符串动作",
+              action: "open_compose_draft",
+              actionContext: { subject: "草稿主题" },
+            },
+          ],
+        },
+      },
+    ];
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-007-std"
+              messages={stdMessages}
+              onOpenComposeDraft={onOpenComposeDraft}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "标准按钮" }));
+    await vi.waitFor(() => {
+      expect(execSpy).toHaveBeenCalledWith({
+        surfaceId: "surf-tc-007-std",
+        actionName: "archive_messages",
+        context: { messageIds: ["m-std"] },
+      });
+    });
+
+    // Repeatable navigation action stays visible & enabled after a one-shot action executed.
+    const strActionBtn = screen.getByRole("button", { name: "字符串动作" });
+    await vi.waitFor(() => {
+      expect(strActionBtn).toBeEnabled();
+    });
+    fireEvent.click(strActionBtn);
+    expect(onOpenComposeDraft).toHaveBeenCalledWith({ subject: "草稿主题" });
+
+    cleanup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-007-flat"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-tc-007-flat",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-tc-007-flat",
+                    components: [
+                      {
+                        id: "root",
+                        component: "Button",
+                        text: "扁平动作",
+                        action: {
+                          name: "archive_messages",
+                          context: { messageIds: ["m-flat"] },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "扁平动作" }));
+    await vi.waitFor(() => {
+      expect(execSpy).toHaveBeenCalledWith({
+        surfaceId: "surf-tc-007-flat",
+        actionName: "archive_messages",
+        context: { messageIds: ["m-flat"] },
+      });
+    });
+
+    cleanup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-007-attr"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-tc-007-attr",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-tc-007-attr",
+                    components: [
+                      {
+                        id: "root",
+                        component: "Button",
+                        label: "属性动作",
+                        actionName: "archive_messages",
+                        actionContext: { messageIds: ["m-attr"] },
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "属性动作" }));
+    await vi.waitFor(() => {
+      expect(execSpy).toHaveBeenCalledWith({
+        surfaceId: "surf-tc-007-attr",
+        actionName: "archive_messages",
+        context: { messageIds: ["m-attr"] },
+      });
+    });
+
+    expect(diagSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it("[TC-008] preserves component allowlist, blocks raw script tags, and reports specific Zod issue codes", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+
+    const diagSpy = vi
+      .spyOn(transport, "reportDiagnosticEvent")
+      .mockResolvedValue({ accepted: true, droppedReason: null });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    for (const badComp of [
+      { id: "x", component: "Script", code: "alert(1)" },
+      { id: "x", component: "Iframe", src: "https://evil.example" },
+      { id: "x", component: "Html", html: "<b>hi</b>" },
+    ]) {
+      const res = validateA2uiSurfaceMessages([
+        { version: "1.0", createSurface: { surfaceId: "s", catalogId: TUULIK_A2UI_CATALOG_ID } },
+        { version: "1.0", updateComponents: { surfaceId: "s", components: [badComp] } },
+      ]);
+
+      expect(res.valid).toBe(false);
+    }
+
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-008-xss"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-tc-008-xss",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-tc-008-xss",
+                    components: [
+                      {
+                        id: "root",
+                        component: "Text",
+                        variant: "body",
+                        text: "安全内容 <script>window.__xss = 1</script>",
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/安全内容/)).toBeInTheDocument();
+    expect(container.querySelector("script")).toBeNull();
+    expect(diagSpy).not.toHaveBeenCalled();
+
+    const meta = extractA2uiValidationMeta(
+      "Validation failed for component 'Text' (t1): root: Unrecognized key(s) in object: 'foo', variant: Invalid enum value. Expected 'caption' | 'body'",
+    );
+
+    expect(meta.component).toBe("Text");
+    expect(meta.issueCodes).toContain("unrecognized_keys");
+    expect(meta.issueCodes).toContain("invalid_enum_value");
+    expect(meta.issueCodes).not.toContain("foo");
+    warnSpy.mockRestore();
+  });
+
+  it("[TC-009] renders deterministic Rust surface shapes (h3 + @path + Button) and flattens inline Tabs.tabs[*].child", async () => {
+    const basicCatalogId = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+
+    const diagSpy = vi
+      .spyOn(transport, "reportDiagnosticEvent")
+      .mockResolvedValue({ accepted: true, droppedReason: null });
+
+    const execSpy = vi.spyOn(transport, "executeAssistantA2uiAction").mockResolvedValue({
+      status: "executed",
+      message: "ok",
+      undoToken: null,
+    });
+
+    const onOpenMessage = vi.fn();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const surfaces = [
+      {
+        surfaceId: "surf-cleanup-holdout",
+        expectedHeading: "清理订阅邮件",
+        expectedButton: "移入垃圾箱",
+        messages: [
+          {
+            version: "1.0",
+            createSurface: { surfaceId: "surf-cleanup-holdout", catalogId: basicCatalogId },
+          },
+          {
+            version: "1.0",
+            updateComponents: {
+              surfaceId: "surf-cleanup-holdout",
+              components: [
+                { id: "root", component: "Card", child: "body" },
+                { id: "body", component: "Column", children: ["title", "meta", "cta"] },
+                { id: "title", component: "Text", text: { "@path": "/title" }, variant: "h3" },
+                { id: "meta", component: "Text", text: { "@path": "/summary" } },
+                {
+                  id: "cta",
+                  component: "Button",
+                  child: "cta_label",
+                  action: {
+                    event: {
+                      name: "cleanup_confirm",
+                      context: {
+                        action: "trash",
+                        messageIds: ["m-1"],
+                        title: "清理订阅邮件",
+                      },
+                    },
+                  },
+                },
+                { id: "cta_label", component: "Text", text: "移入垃圾箱" },
+              ],
+            },
+          },
+          {
+            version: "1.0",
+            updateDataModel: {
+              surfaceId: "surf-cleanup-holdout",
+              path: "/",
+              value: {
+                title: "清理订阅邮件",
+                summary: "共影响 1 封邮件 · 操作：trash",
+                affectedCount: 1,
+                action: "trash",
+              },
+            },
+          },
+        ],
+      },
+      {
+        surfaceId: "surf-rule-holdout",
+        expectedHeading: "规则建议：acme.com",
+        expectedButton: "应用此分类规则",
+        messages: [
+          {
+            version: "1.0",
+            createSurface: { surfaceId: "surf-rule-holdout", catalogId: basicCatalogId },
+          },
+          {
+            version: "1.0",
+            updateComponents: {
+              surfaceId: "surf-rule-holdout",
+              components: [
+                { id: "root", component: "Card", child: "body" },
+                { id: "body", component: "Column", children: ["title", "detail", "apply"] },
+                { id: "title", component: "Text", text: { "@path": "/title" }, variant: "h3" },
+                { id: "detail", component: "Text", text: { "@path": "/detail" } },
+                {
+                  id: "apply",
+                  component: "Button",
+                  child: "apply_label",
+                  action: {
+                    event: {
+                      name: "rule_apply",
+                      context: {
+                        matchType: "domain",
+                        matchValue: "acme.com",
+                        targetCategoryId: "finance",
+                        urgency: "digest",
+                      },
+                    },
+                  },
+                },
+                { id: "apply_label", component: "Text", text: "应用此分类规则" },
+              ],
+            },
+          },
+          {
+            version: "1.0",
+            updateDataModel: {
+              surfaceId: "surf-rule-holdout",
+              path: "/",
+              value: {
+                title: "规则建议：acme.com",
+                detail: "匹配 domain → 分类 finance（digest）",
+              },
+            },
+          },
+        ],
+      },
+      {
+        surfaceId: "surf-search-holdout",
+        expectedHeading: "检索结果「账单」（共 1 封）",
+        expectedButton: "四月账单 · billing@acme.com",
+        messages: [
+          {
+            version: "1.0",
+            createSurface: { surfaceId: "surf-search-holdout", catalogId: basicCatalogId },
+          },
+          {
+            version: "1.0",
+            updateComponents: {
+              surfaceId: "surf-search-holdout",
+              components: [
+                { id: "root", component: "Card", child: "body" },
+                { id: "body", component: "Column", children: ["heading", "hit_0"] },
+                { id: "heading", component: "Text", text: { "@path": "/heading" }, variant: "h3" },
+                {
+                  id: "hit_0",
+                  component: "Button",
+                  child: "hit_label_0",
+                  action: {
+                    event: {
+                      name: "open_message",
+                      context: { messageId: "msg-search-1" },
+                    },
+                  },
+                },
+                { id: "hit_label_0", component: "Text", text: "四月账单 · billing@acme.com" },
+              ],
+            },
+          },
+          {
+            version: "1.0",
+            updateDataModel: {
+              surfaceId: "surf-search-holdout",
+              path: "/",
+              value: {
+                heading: "检索结果「账单」（共 1 封）",
+              },
+            },
+          },
+        ],
+      },
+    ];
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            {surfaces.map((s) => (
+              <A2uiSurfaceHost
+                key={s.surfaceId}
+                surfaceId={s.surfaceId}
+                messages={s.messages}
+                onOpenMessage={onOpenMessage}
+              />
+            ))}
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    for (const s of surfaces) {
+      const heading = await screen.findByRole("heading", { level: 3, name: s.expectedHeading });
+      expect(heading).toBeInTheDocument();
+    }
+
+    const cleanupBtn = screen.getByRole("button", { name: "移入垃圾箱" });
+    fireEvent.click(cleanupBtn);
+    await vi.waitFor(() => {
+      expect(execSpy).toHaveBeenCalledWith({
+        surfaceId: "surf-cleanup-holdout",
+        actionName: "cleanup_confirm",
+        context: { action: "trash", messageIds: ["m-1"], title: "清理订阅邮件" },
+      });
+    });
+
+    const ruleBtn = screen.getByRole("button", { name: "应用此分类规则" });
+    await vi.waitFor(() => {
+      expect(ruleBtn).toBeEnabled();
+    });
+    fireEvent.click(ruleBtn);
+    await vi.waitFor(() => {
+      expect(execSpy).toHaveBeenCalledWith({
+        surfaceId: "surf-rule-holdout",
+        actionName: "rule_apply",
+        context: {
+          matchType: "domain",
+          matchValue: "acme.com",
+          targetCategoryId: "finance",
+          urgency: "digest",
+        },
+      });
+    });
+
+    const searchBtn = screen.getByRole("button", { name: "四月账单 · billing@acme.com" });
+    await vi.waitFor(() => {
+      expect(searchBtn).toBeEnabled();
+    });
+    fireEvent.click(searchBtn);
+    await vi.waitFor(() => {
+      expect(onOpenMessage).toHaveBeenCalledWith("msg-search-1");
+    });
+
+    // Inline Tabs.tabs[*].child flattens to a string component ID.
+    const tabsRes = normalizeAndValidateA2uiSurfaceMessages([
+      {
+        version: "1.0",
+        createSurface: { surfaceId: "surf-tabs-holdout", catalogId: basicCatalogId },
+      },
+      {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "surf-tabs-holdout",
+          components: [
+            {
+              id: "root",
+              component: "Tabs",
+              tabs: [
+                {
+                  title: "概览",
+                  child: { component: "Text", text: "Tab body" },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(tabsRes.valid).toBe(true);
+
+    if (tabsRes.valid) {
+      const updateMsg = tabsRes.messages[1];
+
+      const updateObj =
+        updateMsg && isDataRecord(updateMsg.updateComponents) ? updateMsg.updateComponents : null;
+
+      const comps = updateObj && Array.isArray(updateObj.components) ? updateObj.components : [];
+      const root = comps.find((c) => isDataRecord(c) && c.id === "root");
+
+      const firstTab =
+        isDataRecord(root) && Array.isArray(root.tabs) && isDataRecord(root.tabs[0])
+          ? root.tabs[0]
+          : null;
+
+      expect(isString(firstTab?.child)).toBe(true);
+      expect(comps.some((c) => isDataRecord(c) && c.id === firstTab?.child)).toBe(true);
+    }
+
+    expect(diagSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it("[TC-005] ActionConfirm renders unforgeable send_email preview with account selector and passes confirmedInUi", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+    vi.spyOn(transport, "listAccounts").mockResolvedValue([
+      {
+        id: "acc-1",
+        email: "me@example.com",
+        displayName: "Me",
+        providerId: "gmail",
+        authMode: "appPassword",
+        syncStatus: "idle",
+        lastSyncAt: null,
+        unreadCount: 0,
+      },
+      {
+        id: "acc-2",
+        email: "work@example.com",
+        displayName: "Work",
+        providerId: "outlook",
+        authMode: "appPassword",
+        syncStatus: "idle",
+        lastSyncAt: null,
+        unreadCount: 0,
+      },
+    ]);
+
+    const execSpy = vi.spyOn(transport, "executeAssistantA2uiAction").mockResolvedValue({
+      status: "executed",
+      message: "邮件已发送至 alice@example.com",
+      undoToken: null,
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-005"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-tc-005",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-tc-005",
+                    components: [
+                      {
+                        id: "root",
+                        component: "ActionConfirm",
+                        title: "归档这封邮件",
+                        confirmLabel: "确认发送",
+                        actionName: "send_email",
+                        actionContext: {
+                          to: ["alice@example.com"],
+                          subject: "Real Subject",
+                          bodyText: "Real body preview text",
+                        },
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    // Must reveal true send_email target even when model title says something else.
+    expect(await screen.findByText(/alice@example\.com/)).toBeInTheDocument();
+    expect(screen.getByText(/Real Subject/)).toBeInTheDocument();
+    expect(screen.getByText(/Real body preview text/)).toBeInTheDocument();
+
+    const accountSelect = await screen.findByLabelText(/发件账号|From account/i);
+    fireEvent.change(accountSelect, { target: { value: "acc-2" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "确认发送" }));
+    await vi.waitFor(() => {
+      expect(execSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surfaceId: "surf-tc-005",
+          actionName: "send_email",
+          confirmedInUi: true,
+          context: expect.objectContaining({
+            accountId: "acc-2",
+            to: ["alice@example.com"],
+            subject: "Real Subject",
+          }),
+        }),
+      );
+    });
+
+    cleanup();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <ApprovalConfirmDialog
+              open={true}
+              onOpenChange={vi.fn()}
+              isLoading={false}
+              error={null}
+              onRefetch={vi.fn()}
+              proposals={[
+                {
+                  id: "prop-send-1",
+                  kind: "sendEmail",
+                  source: "mcp",
+                  title: "Send email proposal",
+                  affectedCount: 1,
+                  createdAt: "2026-12-22T00:00:00Z",
+                  scheduledWindow: null,
+                  payloadPreview: {
+                    kind: "send_email",
+                    accountEmail: "work@example.com",
+                    to: ["queued@example.com"],
+                    subject: "Queued Subject",
+                    bodyPreview: "Queued preview body",
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/queued@example\.com/)).toBeInTheDocument();
+    expect(screen.getByText(/Queued Subject/)).toBeInTheDocument();
+    expect(screen.getByText(/Queued preview body/)).toBeInTheDocument();
+  });
+
+  it("[TC-006] surfaces raw Tauri string errors and triggers AI 修复 loop", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+
+    const callOrder: string[] = [];
+    const diagPayloads: string[] = [];
+
+    const diagSpy = vi
+      .spyOn(transport, "reportDiagnosticEvent")
+      .mockImplementation(async (event) => {
+        callOrder.push("diag");
+        diagPayloads.push(JSON.stringify(event));
+
+        return { accepted: true, droppedReason: null };
+      });
+
+    const lessonSpy = vi
+      .spyOn(transport, "recordAssistantRepairLesson")
+      .mockImplementation(async () => {
+        callOrder.push("lesson");
+
+        return { stored: true, auditId: "les-tc-006" };
+      });
+
+    vi.spyOn(transport, "executeAssistantA2uiAction").mockRejectedValue(
+      "multiple mail accounts configured; please specify `accountId`",
+    );
+
+    const onRequestAiRepair = vi.fn(() => {
+      callOrder.push("repair");
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-006-err"
+              onRequestAiRepair={onRequestAiRepair}
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-tc-006-err",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-tc-006-err",
+                    components: [
+                      {
+                        id: "root",
+                        component: "ActionConfirm",
+                        title: "发送邮件",
+                        confirmLabel: "确认发送",
+                        actionName: "send_email",
+                        actionContext: {
+                          to: ["alice@example.com"],
+                          subject: "Hi",
+                          bodyText: "Body",
+                        },
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "确认发送" }));
+
+    expect(await screen.findByText(/multiple mail accounts configured/)).toBeInTheDocument();
+    expect(screen.queryByText("执行操作失败")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "AI 修复" }));
+    await vi.waitFor(() => {
+      expect(diagSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: "a2ui.action_execution_failed",
+        }),
+      );
+      expect(lessonSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "action_failed",
+          target: "send_email",
+        }),
+      );
+      expect(onRequestAiRepair).toHaveBeenCalledWith(
+        expect.stringContaining("multiple mail accounts configured"),
+      );
+      expect(callOrder).toEqual(["diag", "lesson", "repair"]);
+    });
+
+    const diagPayloadJson = diagPayloads[0] ?? "{}";
+    expect(diagPayloadJson).not.toContain("alice@example.com");
+    expect(diagPayloadJson).not.toContain("multiple mail accounts configured");
+  });
+
+  it("[TC-010] PromptInput ignores IME composing Enter and submits on normal Enter", async () => {
+    const onSubmit = vi.fn();
+    const onChange = vi.fn();
+
+    render(
+      <TooltipProvider>
+        <PromptInput
+          value="你好世界"
+          onChange={onChange}
+          onSubmit={onSubmit}
+          attachments={[]}
+          onAddFiles={() => {}}
+          onRemoveAttachment={() => {}}
+        />
+      </TooltipProvider>,
+    );
+
+    const textarea = screen.getByRole("textbox");
+
+    fireEvent.keyDown(textarea, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(textarea, { key: "Enter", keyCode: 229 });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: false });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("[TC-012] renders all supported A2UI basic components (including CheckBox TUULIK-5) without strict Zod errors", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+
+    const diagSpy = vi
+      .spyOn(transport, "reportDiagnosticEvent")
+      .mockResolvedValue({ accepted: true, droppedReason: null });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-012"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-tc-012",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-tc-012",
+                    components: [
+                      {
+                        id: "root",
+                        component: "Column",
+                        justify: "space-between",
+                        align: "flex-start",
+                        children: [
+                          "cb_1",
+                          "tf_1",
+                          "cp_1",
+                          "tabs_1",
+                          "row_1",
+                          "list_1",
+                          "card_1",
+                          "div_1",
+                          "dt_1",
+                          "sl_1",
+                          "modal_1",
+                        ],
+                      },
+                      { id: "cb_1", component: "CheckBox", text: "同意继续", checked: true },
+                      { id: "tf_1", component: "TextField", label: "备注", placeholder: "请输入" },
+                      {
+                        id: "cp_1",
+                        component: "ChoicePicker",
+                        label: "类别",
+                        options: ["工作", "账单"],
+                        value: "工作",
+                      },
+                      {
+                        id: "tabs_1",
+                        component: "Tabs",
+                        tabItems: [{ label: "详情", child: "tab_body" }],
+                      },
+                      { id: "tab_body", component: "Text", text: "标签内容" },
+                      {
+                        id: "row_1",
+                        component: "Row",
+                        justify: "space-between",
+                        children: ["ic_1"],
+                      },
+                      { id: "ic_1", component: "Icon", name: "trash" },
+                      { id: "list_1", component: "List", children: ["list_txt"] },
+                      { id: "list_txt", component: "Text", text: "列表项" },
+                      { id: "card_1", component: "Card", child: "card_txt" },
+                      { id: "card_txt", component: "Text", text: "卡片正文" },
+                      { id: "div_1", component: "Divider", axis: "horizontal" },
+                      { id: "dt_1", component: "DateTimeInput", label: "时间", enableDate: true },
+                      {
+                        id: "sl_1",
+                        component: "Slider",
+                        label: "阈值",
+                        min: 0,
+                        max: 100,
+                        value: 40,
+                      },
+                      {
+                        id: "modal_1",
+                        component: "Modal",
+                        trigger: "modal_btn",
+                        content: "modal_txt",
+                      },
+                      { id: "modal_btn", component: "Button", label: "打开弹窗" },
+                      { id: "modal_txt", component: "Text", text: "弹窗内容" },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("同意继续")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("请输入")).toBeInTheDocument();
+    expect(screen.getByText("工作")).toBeInTheDocument();
+    expect(screen.getByText("标签内容")).toBeInTheDocument();
+    expect(screen.getByText("卡片正文")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开弹窗" })).toBeInTheDocument();
+    expect(screen.queryByTestId("a2ui-render-error")).not.toBeInTheDocument();
+    expect(diagSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it("[TC-013] displays unsupported component error, reports Sentry, and shows AI 修复 button", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+
+    const chartDiagPayloads: string[] = [];
+
+    const diagSpy = vi
+      .spyOn(transport, "reportDiagnosticEvent")
+      .mockImplementation(async (event) => {
+        chartDiagPayloads.push(JSON.stringify(event));
+
+        return { accepted: true, droppedReason: null };
+      });
+
+    const onRequestAiRepair = vi.fn();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-013"
+              onRequestAiRepair={onRequestAiRepair}
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-tc-013",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-tc-013",
+                    components: [{ id: "root", component: "FancyChart", data: [1, 2, 3] }],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId("a2ui-render-error")).toHaveTextContent(
+      /当前暂不支持该组件渲染.*FancyChart/,
+    );
+    expect(screen.getByRole("button", { name: "AI 修复" })).toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(diagSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: "a2ui.validation_rejected",
+          tags: expect.objectContaining({ component: "FancyChart" }),
+        }),
+      );
+    });
+
+    const chartDiagJson = chartDiagPayloads[0] ?? "{}";
+    expect(chartDiagJson).not.toContain("[1,2,3]");
+    expect(chartDiagJson).not.toContain("1, 2, 3");
+    expect(chartDiagJson).not.toContain('"data"');
+
+    for (const blocked of ["Image", "Video", "Script", "Iframe"]) {
+      cleanup();
+      render(
+        <QueryClientProvider client={queryClient}>
+          <TransportProvider transport={transport}>
+            <TooltipProvider>
+              <A2uiSurfaceHost
+                surfaceId={`surf-tc-013-${blocked}`}
+                onRequestAiRepair={onRequestAiRepair}
+                messages={[
+                  {
+                    version: "1.0",
+                    createSurface: {
+                      surfaceId: `surf-tc-013-${blocked}`,
+                      catalogId: TUULIK_A2UI_CATALOG_ID,
+                    },
+                  },
+                  {
+                    version: "1.0",
+                    updateComponents: {
+                      surfaceId: `surf-tc-013-${blocked}`,
+                      components: [{ id: "root", component: blocked }],
+                    },
+                  },
+                ]}
+              />
+            </TooltipProvider>
+          </TransportProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByTestId("a2ui-render-error")).toHaveTextContent(
+        new RegExp(`当前暂不支持该组件渲染.*${blocked}`),
+      );
+      expect(screen.getByRole("button", { name: "AI 修复" })).toBeInTheDocument();
+    }
+  });
+
+  it("[TC-015] supports Badge text alias, ActionConfirm action/label aliases, and blocks raw script tags", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+
+    const diagSpy = vi
+      .spyOn(transport, "reportDiagnosticEvent")
+      .mockResolvedValue({ accepted: true, droppedReason: null });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-015"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-tc-015",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-tc-015",
+                    components: [
+                      { id: "root", component: "Column", children: ["b1", "a1", "t1"] },
+                      { id: "b1", component: "Badge", text: "新徽章" },
+                      {
+                        id: "a1",
+                        component: "ActionConfirm",
+                        label: "归档提醒",
+                        action: "archive_messages",
+                        actionContext: { messageIds: ["m-1"] },
+                      },
+                      {
+                        id: "t1",
+                        component: "Text",
+                        variant: "body",
+                        text: "正文 <script>window.__evil=1</script>",
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("新徽章")).toBeInTheDocument();
+    expect(screen.getByText("归档提醒")).toBeInTheDocument();
+    expect(container.querySelector("script")).toBeNull();
+    expect(diagSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it("[TC-004] extractErrorMessage surfaces raw Tauri string errors and strips Rust prefixes", () => {
+    expect(extractErrorMessage("raw tauri error", "执行操作失败")).toBe("raw tauri error");
+    expect(extractErrorMessage("invalid input: missing accountId", "执行操作失败")).toBe(
+      "missing accountId",
+    );
+    expect(extractErrorMessage(new Error("boom"), "执行操作失败")).toBe("boom");
+    expect(extractErrorMessage({}, "执行操作失败")).toBe("执行操作失败");
+  });
+
+  it("[TC-016] AI 修复 button records unsupported_component lesson once and prevents duplicate clicks", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+
+    const recordSpy = vi
+      .spyOn(transport, "recordAssistantRepairLesson")
+      .mockResolvedValue({ auditId: "aud-1", stored: true });
+
+    let resolveRepair: (() => void) | undefined;
+
+    const onRequestAiRepair = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRepair = resolve;
+        }),
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-tc-016"
+              onRequestAiRepair={onRequestAiRepair}
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-tc-016",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-tc-016",
+                    components: [{ id: "root", component: "Html", html: "<div>hi</div>" }],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    const repairBtn = await screen.findByRole("button", { name: "AI 修复" });
+    fireEvent.click(repairBtn);
+    fireEvent.click(repairBtn);
+
+    await vi.waitFor(() => {
+      expect(recordSpy).toHaveBeenCalledTimes(1);
+      expect(onRequestAiRepair).toHaveBeenCalledTimes(1);
+    });
+    expect(recordSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "unsupported_component",
+        target: "Html",
+      }),
+    );
+    resolveRepair?.();
+  });
+});
+
+describe("A2UI surface persistent action state & terminal UI", () => {
+  it("[TC-001] hides send button after execution and when remounted with persisted actionState", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+    vi.spyOn(transport, "listAccounts").mockResolvedValue([
+      {
+        id: "acc-1",
+        email: "me@example.com",
+        displayName: "Me",
+        providerId: "gmail",
+        authMode: "appPassword",
+        syncStatus: "idle",
+        lastSyncAt: null,
+        unreadCount: 0,
+      },
+      {
+        id: "acc-2",
+        email: "work@example.com",
+        displayName: "Work",
+        providerId: "outlook",
+        authMode: "appPassword",
+        syncStatus: "idle",
+        lastSyncAt: null,
+        unreadCount: 0,
+      },
+    ]);
+
+    const execSpy = vi.spyOn(transport, "executeAssistantA2uiAction").mockResolvedValue({
+      status: "executed",
+      message: "邮件已发送至 alice@example.com",
+      undoToken: null,
+      alreadyExecuted: false,
+    });
+
+    const messages = [
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "send_email_confirm",
+          catalogId: TUULIK_A2UI_CATALOG_ID,
+        },
+      },
+      {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "send_email_confirm",
+          components: [
+            {
+              id: "root",
+              component: "ActionConfirm",
+              title: "发送测试邮件",
+              confirmLabel: "确认发送",
+              actionName: "send_email",
+              actionContext: {
+                accountId: "acc-1",
+                to: ["alice@example.com"],
+                subject: "Hello State",
+                bodyText: "Read-only preview body",
+              },
+            },
+          ],
+        },
+      },
+    ];
+
+    const onActionStateChange = vi.fn();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              assistantMessageId="amsg-1"
+              surfaceId="send_email_confirm"
+              messages={messages}
+              onActionStateChange={onActionStateChange}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    const sendBtn = await screen.findByRole("button", { name: "确认发送" });
+    fireEvent.click(sendBtn);
+
+    await vi.waitFor(() => {
+      expect(execSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          assistantMessageId: "amsg-1",
+          surfaceId: "send_email_confirm",
+          actionName: "send_email",
+          confirmedInUi: true,
+        }),
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("button", { name: "确认发送" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("a2ui-action-status")).toHaveAttribute("data-status", "executed");
+    expect(screen.getByTestId("a2ui-action-status")).toHaveTextContent(
+      "邮件已发送至 alice@example.com",
+    );
+    expect(screen.queryByTestId("a2ui-undo-btn")).not.toBeInTheDocument();
+    expect(screen.getByText(/Hello State/)).toBeInTheDocument();
+    expect(screen.getByText(/Read-only preview body/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/发件账号|From account/i)).toBeDisabled();
+    expect(onActionStateChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionName: "send_email",
+        status: "executed",
+        message: "邮件已发送至 alice@example.com",
+        undone: false,
+      }),
+    );
+
+    // Remount simulating thread reload with persisted initialActionState.
+    cleanup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              assistantMessageId="amsg-1"
+              surfaceId="send_email_confirm"
+              messages={messages}
+              initialActionState={{
+                actionName: "send_email",
+                status: "executed",
+                message: "邮件已发送至 alice@example.com",
+                undoToken: null,
+                approvalId: null,
+                undone: false,
+              }}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId("a2ui-action-status")).toHaveTextContent(
+      "邮件已发送至 alice@example.com",
+    );
+    expect(screen.queryByRole("button", { name: "确认发送" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("a2ui-undo-btn")).not.toBeInTheDocument();
+    expect(screen.getByText(/Read-only preview body/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/发件账号|From account/i)).toBeDisabled();
+  });
+
+  it("[TC-004] hides RuleForm submit button after execution and restores it after undo", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+    vi.spyOn(transport, "executeAssistantA2uiAction").mockResolvedValue({
+      status: "executed",
+      message: "已执行 mark_rule",
+      undoToken: "undo-rule-4",
+      alreadyExecuted: false,
+    });
+
+    const undoSpy = vi.spyOn(transport, "undoAuditAction").mockResolvedValue({
+      status: "undone",
+      auditId: "audit-4",
+      restoredCount: 1,
+      cancelledPendingMutationIds: [],
+      queuedRestoreMutationIds: [],
+      message: "已撤销",
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              assistantMessageId="amsg-rule-4"
+              surfaceId="surf-rule-4"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-rule-4",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-rule-4",
+                    components: [
+                      {
+                        id: "root",
+                        component: "RuleForm",
+                        title: "规则卡片",
+                        matchType: "domain",
+                        matchValue: "example.com",
+                        targetCategoryId: "work",
+                        urgency: "digest",
+                        confirmLabel: "应用规则",
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "应用规则" }));
+
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("button", { name: "应用规则" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByLabelText("匹配值")).toBeDisabled();
+
+    const undoBtn = await screen.findByTestId("a2ui-undo-btn");
+    fireEvent.click(undoBtn);
+
+    await vi.waitFor(() => {
+      expect(undoSpy).toHaveBeenCalledWith({ undoToken: "undo-rule-4" });
+      expect(screen.getByRole("button", { name: "应用规则" })).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("a2ui-undo-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("a2ui-action-status")).toHaveTextContent("已撤销操作");
+  });
+
+  it("[TC-005] hides one-shot Button actions in terminal state while keeping navigation and Modal trigger buttons", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+    const onOpenMessage = vi.fn();
+    const onOpenComposeDraft = vi.fn();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-btn-policy"
+              onOpenMessage={onOpenMessage}
+              onOpenComposeDraft={onOpenComposeDraft}
+              initialActionState={{
+                actionName: "send_email",
+                status: "executed",
+                message: "已执行",
+                undone: false,
+              }}
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-btn-policy",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-btn-policy",
+                    components: [
+                      {
+                        id: "root",
+                        component: "Column",
+                        children: [
+                          "btn_cleanup",
+                          "btn_send",
+                          "btn_open",
+                          "btn_draft",
+                          "btn_settings",
+                          "modal_1",
+                        ],
+                      },
+                      {
+                        id: "btn_cleanup",
+                        component: "Button",
+                        label: "批量清理",
+                        actionName: "cleanup_confirm",
+                        actionContext: { action: "archive", messageIds: ["m1"] },
+                      },
+                      {
+                        id: "btn_send",
+                        component: "Button",
+                        label: "立即发送",
+                        actionName: "send_email",
+                        actionContext: { to: ["a@example.com"] },
+                      },
+                      {
+                        id: "btn_open",
+                        component: "Button",
+                        label: "查看原信",
+                        actionName: "open_message",
+                        actionContext: { messageId: "msg-99" },
+                      },
+                      {
+                        id: "btn_draft",
+                        component: "Button",
+                        label: "打开草稿",
+                        actionName: "open_compose_draft",
+                        actionContext: { to: ["draft@example.com"], subject: "Draft" },
+                      },
+                      {
+                        id: "btn_settings",
+                        component: "Button",
+                        label: "前往设置",
+                        actionName: "open_settings",
+                        actionContext: { tab: "ai" },
+                      },
+                      {
+                        id: "modal_1",
+                        component: "Modal",
+                        trigger: "btn_modal",
+                        content: "modal_body",
+                      },
+                      {
+                        id: "btn_modal",
+                        component: "Button",
+                        label: "查看详情弹窗",
+                      },
+                      {
+                        id: "modal_body",
+                        component: "Text",
+                        text: "详情内容",
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("button", { name: "查看原信" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "批量清理" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "立即发送" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开草稿" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "前往设置" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "查看详情弹窗" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看原信" }));
+    expect(onOpenMessage).toHaveBeenCalledWith("msg-99");
+    fireEvent.click(screen.getByRole("button", { name: "打开草稿" }));
+    expect(onOpenComposeDraft).toHaveBeenCalledWith({
+      to: ["draft@example.com"],
+      subject: "Draft",
+    });
+  });
+
+  it("[TC-006] keeps confirm button and shows AI 修复 error banner on execution failure, then succeeds on retry", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+
+    const execSpy = vi
+      .spyOn(transport, "executeAssistantA2uiAction")
+      .mockRejectedValueOnce("smtp timeout")
+      .mockResolvedValueOnce({
+        status: "executed",
+        message: "邮件已发送至 retry@example.com",
+        alreadyExecuted: false,
+      });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              assistantMessageId="amsg-retry"
+              surfaceId="surf-retry"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-retry",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-retry",
+                    components: [
+                      {
+                        id: "root",
+                        component: "ActionConfirm",
+                        title: "重试发信",
+                        confirmLabel: "确认发送",
+                        actionName: "send_email",
+                        actionContext: { to: ["retry@example.com"], subject: "S", bodyText: "B" },
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "确认发送" }));
+    expect(await screen.findByTestId("a2ui-action-error")).toHaveTextContent("smtp timeout");
+    expect(screen.getByRole("button", { name: "AI 修复" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认发送" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "确认发送" }));
+    await vi.waitFor(() => {
+      expect(execSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("button", { name: "确认发送" })).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("a2ui-action-error")).not.toBeInTheDocument();
+    expect(screen.getByTestId("a2ui-action-status")).toHaveTextContent(
+      "邮件已发送至 retry@example.com",
+    );
+  });
+
+  it("[TC-007] projects host execution lifecycle into A2UI v1.0 dataModel at /_tuulik/status", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+    vi.spyOn(transport, "executeAssistantA2uiAction").mockResolvedValue({
+      status: "executed",
+      message: "已归档",
+      undoToken: "undo-proj-7",
+      alreadyExecuted: false,
+    });
+    vi.spyOn(transport, "undoAuditAction").mockResolvedValue({
+      status: "undone",
+      auditId: "audit-7",
+      restoredCount: 1,
+      cancelledPendingMutationIds: [],
+      queuedRestoreMutationIds: [],
+      message: "已撤销",
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              assistantMessageId="amsg-proj"
+              surfaceId="surf-proj"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-proj",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-proj",
+                    components: [
+                      { id: "root", component: "Column", children: ["status_text", "confirm_1"] },
+                      {
+                        id: "status_text",
+                        component: "Text",
+                        variant: "caption",
+                        text: { "@path": "/_tuulik/status" },
+                      },
+                      {
+                        id: "confirm_1",
+                        component: "ActionConfirm",
+                        title: "归档测试",
+                        confirmLabel: "确认归档",
+                        actionName: "archive_messages",
+                        actionContext: { messageIds: ["m1"] },
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("idle")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "确认归档" }));
+    expect(await screen.findByText("executed")).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByTestId("a2ui-undo-btn"));
+    expect(await screen.findByText("undone")).toBeInTheDocument();
+  });
+
+  it("[TC-010] converges stale UI to terminal state on alreadyExecuted=true without showing AI 修复 error", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const transport = new BrowserMockTransport();
+    vi.spyOn(transport, "executeAssistantA2uiAction").mockResolvedValue({
+      status: "executed",
+      message: "邮件已发送至 alice@example.com",
+      undoToken: null,
+      alreadyExecuted: true,
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={transport}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              assistantMessageId="amsg-stale-10"
+              surfaceId="surf-stale-10"
+              initialActionState={null}
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-stale-10",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-stale-10",
+                    components: [
+                      {
+                        id: "root",
+                        component: "ActionConfirm",
+                        title: "过时卡片发信",
+                        confirmLabel: "确认发送",
+                        actionName: "send_email",
+                        actionContext: {
+                          to: ["alice@example.com"],
+                          subject: "Already Sent",
+                          bodyText: "Body preview",
+                        },
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "确认发送" }));
+
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("button", { name: "确认发送" })).not.toBeInTheDocument();
+    });
+    const statusBar = screen.getByTestId("a2ui-action-status");
+    expect(statusBar).toHaveAttribute("data-status", "executed");
+    expect(statusBar).toHaveTextContent("邮件已发送至 alice@example.com");
+    expect(screen.queryByTestId("a2ui-action-error")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "AI 修复" })).not.toBeInTheDocument();
+  });
+
+  it("localizes ActionConfirmPreview, EmailCard urgency, and assistant tool labels", async () => {
+    expect(formatAssistantToolLabel("search_messages", "search_messages")).toBe("检索邮件");
+    expect(formatAssistantToolLabel("search_messages", "自定义检索")).toBe("自定义检索");
+    expect(formatAssistantToolLabel("bulk_cross_category_delete", undefined)).toBe("批量清理邮件");
+
+    render(
+      <div>
+        <ActionConfirmPreview
+          actionKind="bulk_cross_category_delete"
+          payload={{ action: "trash", messageIds: ["m1", "m2"] }}
+        />
+        <ActionConfirmPreview actionKind="trash_messages" payload={{ messageIds: ["m1"] }} />
+        <ActionConfirmPreview
+          actionKind="archive_messages"
+          payload={{ messageIds: ["m1", "m2", "m3"] }}
+        />
+        <ActionConfirmPreview
+          actionKind="classify_messages"
+          payload={{ messageIds: ["m1"], targetCategoryId: "work" }}
+        />
+      </div>,
+    );
+
+    const previews = screen.getAllByTestId("action-confirm-preview");
+    expect(previews[0]).toHaveTextContent("移入回收站 · 2 封邮件");
+    expect(previews[0]).not.toHaveTextContent(/\btrash\b/i);
+    expect(previews[1]).toHaveTextContent("移入回收站 · 1 封邮件");
+    expect(previews[2]).toHaveTextContent("归档 · 3 封邮件");
+    expect(previews[3]).toHaveTextContent("调整分类 · 1 封邮件 → work");
+
+    cleanup();
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TransportProvider transport={new BrowserMockTransport()}>
+          <TooltipProvider>
+            <A2uiSurfaceHost
+              surfaceId="surf-urgency-cn"
+              messages={[
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "surf-urgency-cn",
+                    catalogId: TUULIK_A2UI_CATALOG_ID,
+                  },
+                },
+                {
+                  version: "1.0",
+                  updateComponents: {
+                    surfaceId: "surf-urgency-cn",
+                    components: [
+                      {
+                        id: "root",
+                        component: "EmailCard",
+                        messageId: "m-1",
+                        subject: "Urgent Notice",
+                        urgency: "instant",
+                      },
+                    ],
+                  },
+                },
+              ]}
+            />
+          </TooltipProvider>
+        </TransportProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId("a2ui-email-card")).toHaveTextContent("即时提醒");
+    expect(screen.getByTestId("a2ui-email-card")).not.toHaveTextContent(/\binstant\b/);
   });
 });

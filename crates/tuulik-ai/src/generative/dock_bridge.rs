@@ -16,12 +16,105 @@ use tuulik_core::{
     DetectLocalAiToolsResponseDto,
 };
 
+use crate::assistant::AssistantMcpServer;
 use crate::error::AiError;
 use crate::http::{CancelToken, redact_secret};
 
 static SHARED_DOCK: OnceLock<Result<AiDock, String>> = OnceLock::new();
 static LOCAL_LLM_BRIDGE: RwLock<Option<Arc<dyn LocalLlmBridge>>> =
     RwLock::new(None);
+static READONLY_MCP_SERVER: RwLock<Option<AssistantMcpServer>> =
+    RwLock::new(None);
+
+/// Ensure `args` contains `"--read-only"` exactly once before any `--`
+/// argument separator (preserving ordering and deduplicating repeats).
+#[must_use]
+pub fn enforce_read_only_mcp_server(
+    server: &AssistantMcpServer,
+) -> AssistantMcpServer {
+    let mut normalized = server.clone();
+    let mut out = Vec::with_capacity(normalized.args.len() + 1);
+    let mut seen_ro = false;
+    let mut after_sep = false;
+    for arg in normalized.args.drain(..) {
+        if after_sep {
+            out.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            if !seen_ro {
+                out.push("--read-only".to_owned());
+                seen_ro = true;
+            }
+            after_sep = true;
+            out.push(arg);
+            continue;
+        }
+        if arg == "--read-only" {
+            if !seen_ro {
+                out.push(arg);
+                seen_ro = true;
+            }
+            continue;
+        }
+        out.push(arg);
+    }
+    if !seen_ro {
+        out.push("--read-only".to_owned());
+    }
+    normalized.args = out;
+    normalized
+}
+
+/// Register the process-wide read-only MCP server specification injected into
+/// interactive/agent `ai-dock` dispatches (`assistant`, `acp`, `ai_cli`).
+pub fn register_readonly_mcp_server(server: &AssistantMcpServer) {
+    let enforced = enforce_read_only_mcp_server(server);
+    if let Ok(mut guard) = READONLY_MCP_SERVER.write() {
+        *guard = Some(enforced);
+    }
+}
+
+/// Return the currently registered read-only MCP server specification, if any.
+#[must_use]
+pub fn readonly_mcp_server() -> Option<AssistantMcpServer> {
+    READONLY_MCP_SERVER
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// Clear the process-wide read-only MCP server specification (for tests).
+#[cfg(test)]
+pub(crate) fn clear_readonly_mcp_server() {
+    if let Ok(mut guard) = READONLY_MCP_SERVER.write() {
+        *guard = None;
+    }
+}
+
+/// Attach `override_server` (or the registered process-wide read-only MCP
+/// server) to an `ai-dock` task, forcing `--read-only` and capping permissions
+/// at `PermissionPolicy::AllowReadOnly`.
+#[cfg(feature = "ai-cli")]
+pub(crate) fn apply_readonly_mcp_to_task(
+    mut task: ai_dock::TaskDispatch,
+    override_server: Option<&AssistantMcpServer>,
+) -> (ai_dock::TaskDispatch, bool) {
+    let Some(raw) = override_server.cloned().or_else(readonly_mcp_server)
+    else {
+        return (task, false);
+    };
+    let ro = enforce_read_only_mcp_server(&raw);
+    task = task
+        .with_mcp_server(ai_dock::McpServerSpec::Stdio {
+            name: ro.name,
+            command: ro.command,
+            args: ro.args,
+            env: ro.env,
+        })
+        .with_permissions(ai_dock::PermissionPolicy::AllowReadOnly);
+    (task, true)
+}
 
 /// Desktop-side runtime bridge implemented by `tuulik-daemon::LocalLlmManager`
 /// so `tuulik-ai` stays 100% pure Rust with zero subprocess or C++ deps.
@@ -565,7 +658,7 @@ pub fn detect_local_ai_tools() -> Result<DetectLocalAiToolsResponseDto, AiError>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -580,6 +673,8 @@ mod tests {
 
     static BRIDGE_TEST_LOCK: tokio::sync::Mutex<()> =
         tokio::sync::Mutex::const_new(());
+    pub(crate) static READONLY_MCP_TEST_LOCK: std::sync::Mutex<()> =
+        std::sync::Mutex::new(());
 
     struct StubBridge {
         installed: bool,
@@ -724,5 +819,127 @@ mod tests {
         assert!(req_text.contains("\"enable_thinking\":false"));
 
         clear_local_llm_bridge();
+    }
+
+    #[test]
+    fn tc_001_enforce_and_apply_readonly_mcp_server_forces_flag_and_policy() {
+        let _guard = READONLY_MCP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_readonly_mcp_server();
+
+        let raw = crate::assistant::AssistantMcpServer {
+            name: "tuulik".to_owned(),
+            command: "/usr/local/bin/tuulik".to_owned(),
+            args: vec!["mcp".to_owned()],
+            env: vec![("TUULIK_DATA_DIR".to_owned(), "/tmp/t".to_owned())],
+        };
+        let enforced = enforce_read_only_mcp_server(&raw);
+        assert_eq!(enforced.args, vec!["mcp", "--read-only"]);
+
+        let already = enforce_read_only_mcp_server(&enforced);
+        assert_eq!(
+            already.args.iter().filter(|a| *a == "--read-only").count(),
+            1
+        );
+
+        register_readonly_mcp_server(&raw);
+        let registered = readonly_mcp_server().expect("registered mcp server");
+        assert!(registered.args.contains(&"--read-only".to_owned()));
+
+        #[cfg(feature = "ai-cli")]
+        {
+            let task = ai_dock::TaskDispatch::new("test_task", "sys");
+            let (updated, attached) = apply_readonly_mcp_to_task(task, None);
+            assert!(attached);
+            assert!(matches!(
+                updated.permissions,
+                ai_dock::PermissionPolicy::AllowReadOnly
+            ));
+            assert_eq!(updated.mcp_servers.len(), 1);
+            match &updated.mcp_servers[0] {
+                ai_dock::McpServerSpec::Stdio { args, .. } => {
+                    assert!(args.contains(&"--read-only".to_owned()));
+                }
+                other @ ai_dock::McpServerSpec::StreamableHttp { .. } => {
+                    panic!("expected stdio MCP spec, got {other:?}")
+                }
+            }
+        }
+
+        clear_readonly_mcp_server();
+    }
+
+    /// [TC-010][HOLDOUT] (d) Spoofed or repeated MCP args never drop or
+    /// duplicate `--read-only` across registry and override task injection.
+    #[test]
+    fn tc_010_holdout_readonly_mcp_spoofed_args_never_drop_or_duplicate() {
+        let _guard = READONLY_MCP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_readonly_mcp_server();
+
+        let cases = [
+            vec!["mcp"],
+            vec!["mcp", "--read-only"],
+            vec!["mcp", "--read-only", "--read-only"],
+            vec!["mcp", "--data-dir", "/tmp/x"],
+            vec!["mcp", "--", "--read-only"],
+        ];
+        for args in cases {
+            let server = crate::assistant::AssistantMcpServer {
+                name: "tuulik".to_owned(),
+                command: "/usr/local/bin/tuulik".to_owned(),
+                args: args.into_iter().map(str::to_owned).collect(),
+                env: vec![],
+            };
+            register_readonly_mcp_server(&server);
+            let reg = readonly_mcp_server().expect("registered");
+            let flag_slice = reg
+                .args
+                .iter()
+                .position(|a| a == "--")
+                .map_or(reg.args.as_slice(), |sep| &reg.args[..sep]);
+            assert_eq!(
+                flag_slice.iter().filter(|a| *a == "--read-only").count(),
+                1,
+                "registry args before `--` must contain exactly one --read-only: {:?}",
+                reg.args
+            );
+
+            #[cfg(feature = "ai-cli")]
+            for ovr in [None, Some(&server)] {
+                let task = ai_dock::TaskDispatch::new("holdout_task", "sys");
+                let (updated, attached) = apply_readonly_mcp_to_task(task, ovr);
+                assert!(attached);
+                assert!(matches!(
+                    updated.permissions,
+                    ai_dock::PermissionPolicy::AllowReadOnly
+                ));
+                match &updated.mcp_servers[0] {
+                    ai_dock::McpServerSpec::Stdio { args, .. } => {
+                        let flag_slice = args
+                            .iter()
+                            .position(|a| a == "--")
+                            .map_or(args.as_slice(), |sep| &args[..sep]);
+                        assert_eq!(
+                            flag_slice
+                                .iter()
+                                .filter(|a| *a == "--read-only")
+                                .count(),
+                            1,
+                            "task MCP args before `--` must contain exactly one --read-only: {args:?}"
+                        );
+                    }
+                    other @ ai_dock::McpServerSpec::StreamableHttp {
+                        ..
+                    } => {
+                        panic!("expected stdio MCP spec, got {other:?}")
+                    }
+                }
+            }
+        }
+
+        clear_readonly_mcp_server();
     }
 }

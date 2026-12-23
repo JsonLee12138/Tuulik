@@ -1038,3 +1038,249 @@ fn compose_mime_enforces_25mib_cap_and_rejects_header_injection() {
     .expect_err("CRLF injection in subject must fail");
     assert!(matches!(inj_err, MailError::Protocol(_)));
 }
+
+#[test]
+fn tc_001_plain_text_compose_omits_empty_html_part() {
+    let built = build_compose_rfc5322(&ComposeMimeInput {
+        account_email: "sender@example.com".to_owned(),
+        from_display_name: Some("Tuulik Sender".to_owned()),
+        to: vec!["alice@example.com".to_owned()],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: "纯文本测试".to_owned(),
+        body_html: String::new(),
+        body_text: "你好，这是一封测试邮件，用于验证邮件发送功能。".to_owned(),
+        attachments: Vec::new(),
+        rfc_message_id: None,
+        sent_at_unix: Some(1_796_400_000),
+    })
+    .expect("plain-text compose must succeed");
+
+    assert!(
+        built
+            .raw_rfc5322
+            .contains("Content-Type: text/plain; charset=UTF-8\r\n")
+    );
+    assert!(!built.raw_rfc5322.contains("multipart/alternative"));
+    assert!(!built.raw_rfc5322.contains("text/html"));
+    assert!(!built.raw_rfc5322.contains("<p></p>"));
+
+    let parsed = mail_parser::MessageParser::default()
+        .parse(built.raw_rfc5322.as_bytes())
+        .expect("parse composed plain-text email");
+    assert_eq!(
+        parsed.body_text(0).as_deref(),
+        Some("你好，这是一封测试邮件，用于验证邮件发送功能。")
+    );
+    assert!(
+        !parsed
+            .parts
+            .iter()
+            .any(|p| matches!(p.body, mail_parser::PartType::Html(_)))
+    );
+    let env = crate::parse_rfc5322_message(built.raw_rfc5322.as_bytes(), None);
+    assert!(env.body_html.is_none());
+}
+
+#[test]
+fn tc_002_plain_text_with_attachment_and_shell_html_omits_html_part() {
+    let pdf_bytes = b"%PDF-1.4\n%tuulik-test\n".to_vec();
+    let built = build_compose_rfc5322(&ComposeMimeInput {
+        account_email: "sender@example.com".to_owned(),
+        from_display_name: None,
+        to: vec!["alice@example.com".to_owned()],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: "附件测试".to_owned(),
+        body_html: "<p></p>".to_owned(),
+        body_text: "请查收附件。".to_owned(),
+        attachments: vec![ComposeAttachmentPart {
+            filename: "notice.pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            bytes: pdf_bytes.clone(),
+        }],
+        rfc_message_id: None,
+        sent_at_unix: Some(1_796_400_000),
+    })
+    .expect("plain-text + attachment compose must succeed");
+
+    assert!(built.raw_rfc5322.contains("Content-Type: multipart/mixed;"));
+    assert!(!built.raw_rfc5322.contains("multipart/alternative"));
+    assert!(!built.raw_rfc5322.contains("text/html"));
+
+    let parsed = mail_parser::MessageParser::default()
+        .parse(built.raw_rfc5322.as_bytes())
+        .expect("parse multipart/mixed email");
+    assert_eq!(parsed.body_text(0).as_deref(), Some("请查收附件。"));
+    assert!(
+        !parsed
+            .parts
+            .iter()
+            .any(|p| matches!(p.body, mail_parser::PartType::Html(_)))
+    );
+    let env = crate::parse_rfc5322_message(built.raw_rfc5322.as_bytes(), None);
+    assert!(env.body_html.is_none());
+
+    let (name, mime, bytes) = crate::extract_attachment_from_rfc5322(
+        built.raw_rfc5322.as_bytes(),
+        "att-1",
+        None,
+    )
+    .expect("extract attachment");
+    assert_eq!(name, "notice.pdf");
+    assert_eq!(mime, "application/pdf");
+    assert_eq!(bytes, pdf_bytes);
+}
+
+#[test]
+fn tc_003_rich_html_compose_preserves_multipart_alternative() {
+    for rich_html in [
+        "<p>含 <b>加粗</b></p>",
+        "<img src=\"cid:logo\" alt=\"Logo\">",
+    ] {
+        let built = build_compose_rfc5322(&ComposeMimeInput {
+            account_email: "sender@example.com".to_owned(),
+            from_display_name: None,
+            to: vec!["alice@example.com".to_owned()],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "富文本测试".to_owned(),
+            body_html: rich_html.to_owned(),
+            body_text: "纯文本回退".to_owned(),
+            attachments: Vec::new(),
+            rfc_message_id: None,
+            sent_at_unix: Some(1_796_400_000),
+        })
+        .expect("rich html compose must succeed");
+
+        assert!(built.raw_rfc5322.contains("multipart/alternative"));
+        assert!(built.raw_rfc5322.contains("text/plain"));
+        assert!(built.raw_rfc5322.contains("text/html"));
+
+        let parsed = mail_parser::MessageParser::default()
+            .parse(built.raw_rfc5322.as_bytes())
+            .expect("parse rich html email");
+        assert_eq!(parsed.body_html(0).as_deref(), Some(rich_html));
+    }
+}
+
+#[test]
+fn tc_006_shell_only_html_with_empty_text_and_no_attachments_rejected() {
+    for shell_html in ["<p></p>", "<div><br>&nbsp;</div>", "   "] {
+        let err = build_compose_rfc5322(&ComposeMimeInput {
+            account_email: "sender@example.com".to_owned(),
+            from_display_name: None,
+            to: vec!["alice@example.com".to_owned()],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "空壳正文".to_owned(),
+            body_html: shell_html.to_owned(),
+            body_text: String::new(),
+            attachments: Vec::new(),
+            rfc_message_id: None,
+            sent_at_unix: Some(1_796_400_000),
+        })
+        .expect_err("shell-only HTML without text/attachments must fail");
+        assert!(matches!(err, MailError::Encoding(_)));
+    }
+}
+
+#[test]
+fn tc_007_plain_text_special_chars_roundtrip_mime_to_render() {
+    let body = "a < b & c > \"d\" <script>alert(1)</script>";
+    let built = build_compose_rfc5322(&ComposeMimeInput {
+        account_email: "sender@example.com".to_owned(),
+        from_display_name: None,
+        to: vec!["alice@example.com".to_owned()],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: "特殊字符往返".to_owned(),
+        body_html: String::new(),
+        body_text: body.to_owned(),
+        attachments: Vec::new(),
+        rfc_message_id: None,
+        sent_at_unix: Some(1_796_400_000),
+    })
+    .expect("build plain-text with special chars");
+
+    let parsed = mail_parser::MessageParser::default()
+        .parse(built.raw_rfc5322.as_bytes())
+        .expect("parse roundtrip");
+    assert!(
+        !parsed
+            .parts
+            .iter()
+            .any(|p| matches!(p.body, mail_parser::PartType::Html(_)))
+    );
+    let env = crate::parse_rfc5322_message(built.raw_rfc5322.as_bytes(), None);
+    assert!(env.body_html.is_none());
+    assert_eq!(env.body_text, body);
+
+    let storage = tuulik_core::Storage::open_in_memory().expect("db");
+    let service = tuulik_core::TuulikService::new(
+        storage,
+        tuulik_core::PlatformAdapters::headless_default(),
+        tuulik_core::BatchedApprovalPolicy::default(),
+        tuulik_core::ServiceRuntimeInfo::default(),
+    );
+    service
+        .add_account(&tuulik_core::NewAccount {
+            id: "acc-rt".to_owned(),
+            email: "alice@example.com".to_owned(),
+            display_name: "Alice".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: tuulik_core::AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-rt".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: tuulik_core::SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_796_400_000,
+        })
+        .expect("add account");
+    service
+        .upsert_message_record(&tuulik_core::NewMessageRecord {
+            id: "msg-rt".to_owned(),
+            account_id: "acc-rt".to_owned(),
+            remote_uid: 1,
+            thread_id: "thr-rt".to_owned(),
+            rfc_message_id: Some(built.rfc_message_id),
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: None,
+            from_email: "sender@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["alice@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "特殊字符往返".to_owned(),
+            snippet: env.snippet,
+            body_text: env.body_text,
+            body_html: env.body_html,
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(tuulik_core::FolderRole::Inbox),
+            remote_msg_id: None,
+            body_truncated: false,
+            category_id: "work".to_owned(),
+            urgency: tuulik_core::Urgency::Digest,
+            triage_source: tuulik_core::TriageSource::Fallback,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_796_400_000,
+        })
+        .expect("seed roundtrip message");
+
+    let rendered = service
+        .render_message_html_with_options("msg-rt", false, false)
+        .expect("render roundtrip");
+    assert!(rendered.is_plaintext);
+    assert!(rendered.html.contains("&lt;script&gt;"));
+    assert!(rendered.html.contains("&amp;"));
+    assert!(rendered.html.contains("&gt;"));
+    assert!(!rendered.html.contains("<script>"));
+}

@@ -20,7 +20,10 @@ use tuulik_core::{
 };
 
 use super::cli_auth::{is_auth_error_text, resolve_cli_login_plan};
-use super::dock_bridge::{bridge_cancel_token, map_dock_error, shared_ai_dock};
+use super::dock_bridge::{
+    apply_readonly_mcp_to_task, bridge_cancel_token, map_dock_error,
+    shared_ai_dock,
+};
 use super::{
     AgentBackend, AgentBackendKind, AgentTurnRequest, AgentTurnResponse,
     DiscoveredModel,
@@ -141,10 +144,24 @@ impl AcpAgentBackend {
     const fn resolved_permission_policy(&self) -> PermissionPolicy {
         match self.config.permission_policy {
             AcpPermissionPolicy::DenyAll => PermissionPolicy::DenyAll,
-            AcpPermissionPolicy::AllowReadOnly => {
-                PermissionPolicy::AllowReadOnly
-            }
-            AcpPermissionPolicy::AllowAll => PermissionPolicy::AllowAll,
+            AcpPermissionPolicy::AllowReadOnly
+            | AcpPermissionPolicy::AllowAll => PermissionPolicy::AllowReadOnly,
+        }
+    }
+
+    const fn effective_turn_permission_policy(
+        &self,
+        allow_tools: bool,
+    ) -> PermissionPolicy {
+        if allow_tools
+            && matches!(
+                self.config.permission_policy,
+                AcpPermissionPolicy::DenyAll
+            )
+        {
+            PermissionPolicy::AllowReadOnly
+        } else {
+            self.resolved_permission_policy()
         }
     }
 
@@ -473,13 +490,8 @@ impl AcpAgentBackend {
         let dock = shared_ai_dock()?;
         let profile = self.build_profile();
         let (dock_cancel, _guard) = bridge_cancel_token(cancel);
-        let permissions = if request.allow_tools
-            && self.config.permission_policy == AcpPermissionPolicy::DenyAll
-        {
-            PermissionPolicy::AllowAll
-        } else {
-            self.resolved_permission_policy()
-        };
+        let permissions =
+            self.effective_turn_permission_policy(request.allow_tools);
 
         let mut task = TaskDispatch::new("tuulik_acp_turn", "")
             .with_input(TaskInput::text(request.prompt.clone()))
@@ -488,6 +500,8 @@ impl AcpAgentBackend {
             .with_session_mode(SessionMode::OneShot)
             .with_timeout(self.timeout())
             .with_cancel(dock_cancel);
+        let (next_task, _) = apply_readonly_mcp_to_task(task, None);
+        task = next_task;
 
         if let Some(dir) = self
             .config
@@ -766,5 +780,87 @@ done
             probe_authed.message
         );
         assert!(probe_authed.authenticated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tc_001_tc_002_acp_injects_readonly_mcp_and_caps_allow_all() {
+        let dir = TempDir::new().expect("tempdir");
+        let captured = dir.path().join("session-new.jsonl");
+        let script = write_mock_acp_script(
+            &dir,
+            &r#"#!/bin/sh
+OUT="__OUT__"
+extract_id() {
+  printf '%s\n' "$1" | sed -En 's/.*"id"[[:space:]]*:[[:space:]]*("[^"]*"|[0-9]+).*/\1/p'
+}
+while IFS= read -r line; do
+  req_id=$(extract_id "$line")
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"MockAcp","version":"0.1.0"}}}\n' "$req_id"
+      ;;
+    *'"session/new"'*)
+      printf '%s\n' "$line" > "$OUT"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-ro"}}\n' "$req_id"
+      ;;
+    *'"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$req_id"
+      exit 0
+      ;;
+  esac
+done
+"#
+            .replace("__OUT__", &captured.display().to_string()),
+        );
+
+        let _mcp_guard =
+            crate::generative::dock_bridge::tests::READONLY_MCP_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::generative::dock_bridge::register_readonly_mcp_server(
+            &crate::assistant::AssistantMcpServer {
+                name: "tuulik".to_owned(),
+                command: "/usr/local/bin/tuulik".to_owned(),
+                args: vec!["mcp".to_owned()],
+                env: vec![],
+            },
+        );
+
+        let backend = AcpAgentBackend::new(AcpClientConfig {
+            spec_id: Some("custom".to_owned()),
+            command: "/bin/sh".to_owned(),
+            args: vec![script],
+            working_dir: Some(dir.path().display().to_string()),
+            model: None,
+            permission_policy: AcpPermissionPolicy::AllowAll,
+            timeout_ms: 5_000,
+        })
+        .expect("backend");
+
+        assert!(matches!(
+            backend.resolved_permission_policy(),
+            PermissionPolicy::AllowReadOnly
+        ));
+        assert!(matches!(
+            backend.effective_turn_permission_policy(true),
+            PermissionPolicy::AllowReadOnly
+        ));
+
+        let _ = backend
+            .execute_turn(&AgentTurnRequest {
+                session_id: "evt-ro".to_owned(),
+                prompt: "Check inbox".to_owned(),
+                allow_tools: true,
+            })
+            .expect("acp turn succeeds");
+
+        let payload =
+            fs::read_to_string(&captured).expect("captured session/new line");
+        assert!(
+            payload.contains("--read-only"),
+            "expected --read-only in session/new mcpServers: {payload}"
+        );
+        crate::generative::dock_bridge::clear_readonly_mcp_server();
     }
 }

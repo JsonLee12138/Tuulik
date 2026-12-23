@@ -1068,6 +1068,7 @@ fn tc_020_holdout_assistant_context_detach_omits_email_and_workspace() {
         accounts_summary: &["me@example.com (gmail)".to_owned()],
         active_user_profile_prompt: Some("Prefer concise replies."),
         global_preference_prompt: "Always answer in Chinese.",
+        repair_lessons: &[],
         attach_current_context: false,
         workspace_snapshot: Some(&snap),
         current_email_context_redacted: Some("TOP SECRET EMAIL BODY"),
@@ -1168,10 +1169,12 @@ fn tc_033_holdout_a2ui_rejects_dangerous_components_and_queues_l3() {
         .execute_assistant_a2ui_action(&ExecuteAssistantA2uiActionRequest {
             surface_id: "surf-danger".to_owned(),
             action_name: "expunge_messages".to_owned(),
+            assistant_message_id: None,
             context: serde_json::json!({
                 "messageIds": ["m-keep"],
                 "reason": "cleanup"
             }),
+            confirmed_in_ui: false,
         })
         .expect("l3 action must queue cleanly");
     assert_eq!(res.status, "queued_for_approval");
@@ -1187,10 +1190,12 @@ fn tc_033_holdout_a2ui_rejects_dangerous_components_and_queues_l3() {
         .execute_assistant_a2ui_action(&ExecuteAssistantA2uiActionRequest {
             surface_id: "surf-cleanup-exp".to_owned(),
             action_name: "cleanup_confirm".to_owned(),
+            assistant_message_id: None,
             context: serde_json::json!({
                 "action": "expunge",
                 "messageIds": ["m-keep"],
             }),
+            confirmed_in_ui: false,
         })
         .expect("cleanup_confirm expunge must queue cleanly");
     assert_eq!(exp_confirm.status, "queued_for_approval");
@@ -1202,10 +1207,12 @@ fn tc_033_holdout_a2ui_rejects_dangerous_components_and_queues_l3() {
         .execute_assistant_a2ui_action(&ExecuteAssistantA2uiActionRequest {
             surface_id: "surf-cleanup-arch".to_owned(),
             action_name: "cleanup_confirm".to_owned(),
+            assistant_message_id: None,
             context: serde_json::json!({
                 "action": "archive",
                 "messageIds": ["m-keep"],
             }),
+            confirmed_in_ui: false,
         })
         .expect("cleanup_confirm archive");
     assert_eq!(arch_res.status, "executed");
@@ -1232,12 +1239,14 @@ fn tc_033_holdout_a2ui_rejects_dangerous_components_and_queues_l3() {
         .execute_assistant_a2ui_action(&ExecuteAssistantA2uiActionRequest {
             surface_id: "surf-rule-1".to_owned(),
             action_name: "rule_apply".to_owned(),
+            assistant_message_id: None,
             context: serde_json::json!({
                 "matchType": "sender",
                 "matchValue": "news@example.com",
                 "targetCategoryId": "newsletter",
                 "urgency": "silent",
             }),
+            confirmed_in_ui: false,
         })
         .expect("rule_apply");
     assert_eq!(rule_res.status, "executed");

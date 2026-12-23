@@ -17,6 +17,29 @@ use std::sync::Mutex;
 /// Label of the primary `WebView` window declared in `tauri.conf.json`.
 pub const MAIN_WINDOW_LABEL: &str = "main";
 
+/// Label of the dedicated secondary approval-review `WebView` window.
+pub const APPROVAL_WINDOW_LABEL: &str = "approval-review";
+
+/// Route path loaded inside the dedicated approval-review window.
+pub const APPROVAL_WINDOW_ROUTE: &str = "approval-review";
+
+/// Which window should open when `tuulik-app` starts up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupWindowPlan {
+    MainWindow,
+    ApprovalWindowOnly,
+}
+
+/// Resolve the startup window plan from CLI flags (`--confirm-cleanup` opens
+/// ONLY the dedicated approval-review window, never the main inbox window).
+pub const fn startup_window_plan(confirm_cleanup: bool) -> StartupWindowPlan {
+    if confirm_cleanup {
+        StartupWindowPlan::ApprovalWindowOnly
+    } else {
+        StartupWindowPlan::MainWindow
+    }
+}
+
 /// Stable identifier of the system tray icon.
 pub const TRAY_ID: &str = "tuulik-tray";
 
@@ -98,9 +121,19 @@ impl WindowLifecycleController {
         tray_resident: bool,
         shutdown_daemon_on_quit: bool,
     ) -> Self {
+        Self::new_with_main_open(tray_resident, shutdown_daemon_on_quit, true)
+    }
+
+    /// Create a controller with explicit initial `main_window_open` state (used
+    /// when cold `--confirm-cleanup` launches only the approval window).
+    pub const fn new_with_main_open(
+        tray_resident: bool,
+        shutdown_daemon_on_quit: bool,
+        main_window_open: bool,
+    ) -> Self {
         Self {
             state: Mutex::new(LifecycleSnapshot {
-                main_window_open: true,
+                main_window_open,
                 tray_resident,
                 quit_requested: false,
                 shutdown_daemon_on_quit,
@@ -174,6 +207,26 @@ impl WindowLifecycleController {
     pub fn mark_main_window_opened(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.main_window_open = true;
+        }
+    }
+
+    /// Record that the main `WebView` window is currently closed/not opened.
+    pub fn mark_main_window_closed(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.main_window_open = false;
+        }
+    }
+
+    /// Evaluate a request to open or focus the dedicated approval-review
+    /// window without touching `main_window_open`.
+    pub const fn on_open_approval_window(
+        &self,
+        window_currently_exists: bool,
+    ) -> OpenWindowAction {
+        if window_currently_exists {
+            OpenWindowAction::FocusExisting
+        } else {
+            OpenWindowAction::RecreateWebView
         }
     }
 

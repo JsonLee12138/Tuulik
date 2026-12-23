@@ -3,6 +3,8 @@
   "loadingLabel": "邮件阅读区加载中",
   "emptyTitle": "选择一封邮件开始阅读",
   "emptyDescription": "可在右侧查看邮件正文、附件与发件人信息。",
+  "noMessagesTitle": "暂无可阅读邮件",
+  "noMessagesDescription": "当前列表为空，收到新邮件或切换文件夹后将在此展示。",
   "loadErrorTitle": "邮件详情加载失败",
   "loadErrorFallback": "无法加载邮件详情，请稍后重试。",
   "backToList": "返回列表",

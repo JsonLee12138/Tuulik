@@ -6,10 +6,36 @@ import { AlertTriangleIcon, MailIcon, SparklesIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { isDataRecord, isString, type DataRecord } from "@/lib/utils";
+import { ActionConfirmPreview } from "@/components/workbench/action-confirm-preview";
+import { isDataRecord, isFunction, isString, type DataRecord } from "@/lib/utils";
+import type { AccountSummary } from "@/services/transport";
+import {
+  A2uiCardView,
+  A2uiCheckBoxView,
+  A2uiChoicePickerView,
+  A2uiColumnView,
+  A2uiDateTimeInputView,
+  A2uiDividerView,
+  A2uiIconView,
+  A2uiListView,
+  A2uiModalView,
+  A2uiRowView,
+  A2uiSliderView,
+  A2uiTabsView,
+  A2uiTextFieldView,
+} from "./a2ui-basic-views";
+import { AssistantMarkdown } from "./assistant-markdown";
 import { OtpEchoChip } from "./otp-echo-chip";
 
 export const TUULIK_A2UI_CATALOG_ID = "https://tuulik.app/a2ui/v1/catalog.json";
+
+const REPEATABLE_A2UI_ACTIONS = new Set(["open_message", "open_compose_draft", "open_settings"]);
+
+function isOneShotA2uiAction(actionName: string): boolean {
+  const trimmed = actionName.trim();
+
+  return trimmed.length > 0 && !REPEATABLE_A2UI_ACTIONS.has(trimmed);
+}
 
 export interface AssistantComposeDraftPrefill {
   to?: string[];
@@ -20,14 +46,20 @@ export interface AssistantComposeDraftPrefill {
 export interface A2uiTuulikHostContextValue {
   maskOtpInDisplay: boolean;
   categories: readonly { id: string; name: string }[];
+  accounts: readonly Pick<AccountSummary, "id" | "email" | "providerId">[];
   busy: boolean;
   executedAction: string | null;
-  dispatchHostAction: (actionName: string, context: DataRecord) => Promise<void>;
+  dispatchHostAction: (
+    actionName: string,
+    context: DataRecord,
+    options?: { confirmedInUi?: boolean },
+  ) => Promise<void>;
 }
 
 const DEFAULT_HOST_CONTEXT: A2uiTuulikHostContextValue = {
   maskOtpInDisplay: false,
   categories: [],
+  accounts: [],
   busy: false,
   executedAction: null,
   dispatchHostAction: async () => {},
@@ -86,75 +118,285 @@ function badgeToneClassName(tone: BadgeTone): string {
   }
 }
 
+const DYN_ANY = { $ref: "common_types.json#/$defs/DynamicValue" };
+const CHILD_REF = { $ref: "common_types.json#/$defs/Child" };
+const CHILD_LIST_REF = { $ref: "common_types.json#/$defs/ChildList" };
+
 const TUULIK_CATALOG_SCHEMA_DOC = {
   catalogId: TUULIK_A2UI_CATALOG_ID,
   components: {
+    Row: {
+      type: "object",
+      properties: {
+        component: { const: "Row" },
+        children: CHILD_LIST_REF,
+        justify: DYN_ANY,
+        align: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    Column: {
+      type: "object",
+      properties: {
+        component: { const: "Column" },
+        children: CHILD_LIST_REF,
+        justify: DYN_ANY,
+        align: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    List: {
+      type: "object",
+      properties: {
+        component: { const: "List" },
+        children: CHILD_LIST_REF,
+        direction: DYN_ANY,
+        align: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    Card: {
+      type: "object",
+      properties: { component: { const: "Card" }, child: CHILD_REF, children: CHILD_LIST_REF },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    Divider: {
+      type: "object",
+      properties: { component: { const: "Divider" }, axis: DYN_ANY, orientation: DYN_ANY },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    Icon: {
+      type: "object",
+      properties: { component: { const: "Icon" }, name: DYN_ANY, icon: DYN_ANY },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    CheckBox: {
+      type: "object",
+      properties: {
+        component: { const: "CheckBox" },
+        label: DYN_ANY,
+        text: DYN_ANY,
+        title: DYN_ANY,
+        value: DYN_ANY,
+        checked: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    TextField: {
+      type: "object",
+      properties: {
+        component: { const: "TextField" },
+        label: DYN_ANY,
+        title: DYN_ANY,
+        value: DYN_ANY,
+        defaultValue: DYN_ANY,
+        placeholder: DYN_ANY,
+        variant: DYN_ANY,
+        multiline: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    ChoicePicker: {
+      type: "object",
+      properties: {
+        component: { const: "ChoicePicker" },
+        label: DYN_ANY,
+        title: DYN_ANY,
+        options: DYN_ANY,
+        choices: DYN_ANY,
+        items: DYN_ANY,
+        value: DYN_ANY,
+        selected: DYN_ANY,
+        variant: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    Tabs: {
+      type: "object",
+      properties: {
+        component: { const: "Tabs" },
+        tabs: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: DYN_ANY,
+              label: DYN_ANY,
+              child: CHILD_REF,
+              content: CHILD_REF,
+            },
+            additionalProperties: true,
+          },
+        },
+        tabItems: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: DYN_ANY,
+              label: DYN_ANY,
+              child: CHILD_REF,
+              content: CHILD_REF,
+            },
+            additionalProperties: true,
+          },
+        },
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    DateTimeInput: {
+      type: "object",
+      properties: {
+        component: { const: "DateTimeInput" },
+        label: DYN_ANY,
+        value: DYN_ANY,
+        enableDate: DYN_ANY,
+        enableTime: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    Slider: {
+      type: "object",
+      properties: {
+        component: { const: "Slider" },
+        label: DYN_ANY,
+        min: DYN_ANY,
+        max: DYN_ANY,
+        steps: DYN_ANY,
+        value: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    Modal: {
+      type: "object",
+      properties: {
+        component: { const: "Modal" },
+        trigger: CHILD_REF,
+        content: CHILD_REF,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    Text: {
+      type: "object",
+      properties: {
+        component: { const: "Text" },
+        text: DYN_ANY,
+        content: DYN_ANY,
+        label: DYN_ANY,
+        variant: DYN_ANY,
+        weight: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
+    Button: {
+      type: "object",
+      properties: {
+        component: { const: "Button" },
+        child: CHILD_REF,
+        label: DYN_ANY,
+        text: DYN_ANY,
+        title: DYN_ANY,
+        variant: DYN_ANY,
+        action: {},
+        actionName: DYN_ANY,
+        actionContext: { type: "object", additionalProperties: true },
+        weight: DYN_ANY,
+      },
+      required: ["component"],
+      additionalProperties: true,
+    },
     Badge: {
       type: "object",
       properties: {
         component: { const: "Badge" },
-        label: { $ref: "common_types.json#/$defs/DynamicString" },
-        tone: { $ref: "common_types.json#/$defs/DynamicString" },
+        label: DYN_ANY,
+        text: DYN_ANY,
+        title: DYN_ANY,
+        tone: DYN_ANY,
       },
-      required: ["component", "label"],
+      required: ["component"],
+      additionalProperties: true,
     },
     StatusBadge: {
       type: "object",
       properties: {
         component: { const: "StatusBadge" },
-        label: { $ref: "common_types.json#/$defs/DynamicString" },
-        tone: { $ref: "common_types.json#/$defs/DynamicString" },
+        label: DYN_ANY,
+        text: DYN_ANY,
+        title: DYN_ANY,
+        tone: DYN_ANY,
       },
-      required: ["component", "label"],
+      required: ["component"],
+      additionalProperties: true,
     },
     EmailCard: {
       type: "object",
       properties: {
         component: { const: "EmailCard" },
-        messageId: { $ref: "common_types.json#/$defs/DynamicString" },
-        subject: { $ref: "common_types.json#/$defs/DynamicString" },
-        sender: { $ref: "common_types.json#/$defs/DynamicString" },
-        snippet: { $ref: "common_types.json#/$defs/DynamicString" },
-        receivedAt: { $ref: "common_types.json#/$defs/DynamicString" },
-        category: { $ref: "common_types.json#/$defs/DynamicString" },
-        urgency: { $ref: "common_types.json#/$defs/DynamicString" },
+        messageId: DYN_ANY,
+        subject: DYN_ANY,
+        sender: DYN_ANY,
+        snippet: DYN_ANY,
+        receivedAt: DYN_ANY,
+        category: DYN_ANY,
+        urgency: DYN_ANY,
       },
-      required: ["component", "messageId", "subject"],
+      required: ["component"],
+      additionalProperties: true,
     },
     ActionConfirm: {
       type: "object",
       properties: {
         component: { const: "ActionConfirm" },
-        title: { $ref: "common_types.json#/$defs/DynamicString" },
-        description: { $ref: "common_types.json#/$defs/DynamicString" },
-        confirmLabel: { $ref: "common_types.json#/$defs/DynamicString" },
-        tone: { $ref: "common_types.json#/$defs/DynamicString" },
-        actionName: { $ref: "common_types.json#/$defs/DynamicString" },
+        title: DYN_ANY,
+        label: DYN_ANY,
+        description: DYN_ANY,
+        confirmLabel: DYN_ANY,
+        tone: DYN_ANY,
+        actionName: DYN_ANY,
+        action: DYN_ANY,
         actionContext: { type: "object", additionalProperties: true },
       },
-      required: ["component", "title", "actionName"],
+      required: ["component"],
+      additionalProperties: true,
     },
     RuleForm: {
       type: "object",
       properties: {
         component: { const: "RuleForm" },
-        title: { $ref: "common_types.json#/$defs/DynamicString" },
-        matchType: { $ref: "common_types.json#/$defs/DynamicString" },
-        matchValue: { $ref: "common_types.json#/$defs/DynamicString" },
-        targetCategoryId: { $ref: "common_types.json#/$defs/DynamicString" },
-        urgency: { $ref: "common_types.json#/$defs/DynamicString" },
-        confirmLabel: { $ref: "common_types.json#/$defs/DynamicString" },
+        title: DYN_ANY,
+        matchType: DYN_ANY,
+        matchValue: DYN_ANY,
+        targetCategoryId: DYN_ANY,
+        urgency: DYN_ANY,
+        confirmLabel: DYN_ANY,
       },
       required: ["component"],
+      additionalProperties: true,
     },
     OtpChip: {
       type: "object",
       properties: {
         component: { const: "OtpChip" },
-        messageId: { $ref: "common_types.json#/$defs/DynamicString" },
-        label: { $ref: "common_types.json#/$defs/DynamicString" },
+        messageId: DYN_ANY,
+        label: DYN_ANY,
       },
-      required: ["component", "messageId"],
+      required: ["component"],
+      additionalProperties: true,
     },
   },
 };
@@ -173,7 +415,11 @@ function requireSchemaComponent(
 }
 
 function TuulikBadgeView({ props }: { props: DataRecord }) {
-  const label = readStringProp(props, "label");
+  const label =
+    readStringProp(props, "label") ||
+    readStringProp(props, "text") ||
+    readStringProp(props, "title");
+
   const tone = resolveBadgeTone(readOptionalStringProp(props, "tone"));
 
   const variant =
@@ -188,6 +434,19 @@ function TuulikBadgeView({ props }: { props: DataRecord }) {
       {label}
     </Badge>
   );
+}
+
+function formatUrgencyLabel(raw: string): string {
+  switch (raw.trim()) {
+    case "instant":
+      return "即时提醒";
+    case "digest":
+      return "定时汇总";
+    case "silent":
+      return "静默归档";
+    default:
+      return raw;
+  }
 }
 
 function TuulikEmailCardView({ props }: { props: DataRecord }) {
@@ -239,7 +498,7 @@ function TuulikEmailCardView({ props }: { props: DataRecord }) {
                     : badgeToneClassName("success")
               }`}
             >
-              {urgency}
+              {formatUrgencyLabel(urgency)}
             </Badge>
           )}
           {category && (
@@ -254,14 +513,33 @@ function TuulikEmailCardView({ props }: { props: DataRecord }) {
 }
 
 function TuulikActionConfirmView({ props }: { props: DataRecord }) {
-  const { busy, executedAction, dispatchHostAction } = useTuulikA2uiHost();
-  const title = readStringProp(props, "title");
+  const { accounts, busy, executedAction, dispatchHostAction } = useTuulikA2uiHost();
+  const title = readStringProp(props, "title") || readStringProp(props, "label");
   const description = readOptionalStringProp(props, "description");
   const confirmLabel = readOptionalStringProp(props, "confirmLabel") ?? "确认执行";
   const tone = resolveBadgeTone(readOptionalStringProp(props, "tone"));
-  const actionName = readStringProp(props, "actionName");
+  const actionName = readStringProp(props, "actionName") || readStringProp(props, "action");
   const actionContext = readRecordProp(props, "actionContext");
   const isAlreadyExecuted = executedAction !== null;
+
+  const isSendEmail =
+    actionName === "send_email" || actionName === "send_mail" || actionName === "sendEmail";
+
+  const initialAccountId =
+    readOptionalStringProp(actionContext, "accountId") ??
+    readOptionalStringProp(actionContext, "from") ??
+    "";
+
+  const [selectedAccountId, setSelectedAccountId] = React.useState<string>("");
+
+  const resolvedAccountId =
+    selectedAccountId ||
+    accounts.find(
+      (acc) =>
+        acc.id === initialAccountId || acc.email.toLowerCase() === initialAccountId.toLowerCase(),
+    )?.id ||
+    accounts[0]?.id ||
+    "";
 
   const containerClass =
     tone === "destructive"
@@ -293,21 +571,36 @@ function TuulikActionConfirmView({ props }: { props: DataRecord }) {
           )}
         </div>
       </div>
-      <div className="flex justify-end">
-        <Button
-          type="button"
-          size="xs"
-          variant={tone === "destructive" ? "destructive" : "default"}
-          disabled={busy || isAlreadyExecuted || !actionName}
-          onClick={() => {
-            if (actionName) {
-              void dispatchHostAction(actionName, actionContext);
-            }
-          }}
-        >
-          {confirmLabel}
-        </Button>
-      </div>
+      <ActionConfirmPreview
+        actionKind={actionName}
+        payload={actionContext}
+        accounts={isSendEmail ? accounts : []}
+        selectedAccountId={isSendEmail ? resolvedAccountId : undefined}
+        onSelectAccountId={isSendEmail ? setSelectedAccountId : undefined}
+        disabled={busy || isAlreadyExecuted}
+      />
+      {!isAlreadyExecuted && (
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            size="xs"
+            variant={tone === "destructive" ? "destructive" : "default"}
+            disabled={busy || !actionName}
+            onClick={() => {
+              if (actionName) {
+                const mergedContext: DataRecord =
+                  isSendEmail && resolvedAccountId
+                    ? { ...actionContext, accountId: resolvedAccountId }
+                    : actionContext;
+
+                void dispatchHostAction(actionName, mergedContext, { confirmedInUi: true });
+              }
+            }}
+          >
+            {confirmLabel}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -342,12 +635,16 @@ function TuulikRuleFormView({ props }: { props: DataRecord }) {
           return;
         }
 
-        void dispatchHostAction("rule_apply", {
-          matchType,
-          matchValue: matchValue.trim(),
-          targetCategoryId: targetCategoryId.trim(),
-          urgency,
-        });
+        void dispatchHostAction(
+          "rule_apply",
+          {
+            matchType,
+            matchValue: matchValue.trim(),
+            targetCategoryId: targetCategoryId.trim(),
+            urgency,
+          },
+          { confirmedInUi: true },
+        );
       }}
     >
       <p className="text-xs font-medium text-foreground">{title}</p>
@@ -412,11 +709,13 @@ function TuulikRuleFormView({ props }: { props: DataRecord }) {
           <option value="silent">静默归档</option>
         </select>
       </div>
-      <div className="flex justify-end">
-        <Button type="submit" size="xs" disabled={disabled || !matchValue.trim()}>
-          {confirmLabel}
-        </Button>
-      </div>
+      {executedAction === null && (
+        <div className="flex justify-end">
+          <Button type="submit" size="xs" disabled={disabled || !matchValue.trim()}>
+            {confirmLabel}
+          </Button>
+        </div>
+      )}
     </form>
   );
 }
@@ -441,6 +740,148 @@ function TuulikOtpChipView({ props }: { props: DataRecord }) {
   );
 }
 
+function TuulikTextView({ props }: { props: DataRecord }) {
+  const { maskOtpInDisplay } = useTuulikA2uiHost();
+
+  const text =
+    readStringProp(props, "text") ||
+    readStringProp(props, "content") ||
+    readStringProp(props, "label");
+
+  const variant = readOptionalStringProp(props, "variant")?.toLowerCase() ?? "body";
+
+  if (!text) {
+    return null;
+  }
+
+  switch (variant) {
+    case "h1":
+      return <h1 className="text-sm font-semibold leading-snug text-foreground">{text}</h1>;
+    case "h2":
+      return <h2 className="text-[13px] font-semibold leading-snug text-foreground">{text}</h2>;
+    case "h3":
+    case "title":
+    case "heading":
+      return <h3 className="text-xs font-semibold leading-snug text-foreground">{text}</h3>;
+    case "h4":
+    case "subtitle":
+      return <h4 className="text-xs font-medium leading-snug text-foreground">{text}</h4>;
+    case "h5":
+      return <h5 className="text-xs font-medium leading-snug text-foreground">{text}</h5>;
+    case "h6":
+      return <h6 className="text-[11px] font-medium leading-snug text-muted-foreground">{text}</h6>;
+    case "caption":
+    case "muted":
+      return <p className="text-[11px] leading-snug text-muted-foreground">{text}</p>;
+    default:
+      return <AssistantMarkdown content={text} maskOtpInDisplay={maskOtpInDisplay} />;
+  }
+}
+
+function resolveButtonVariant(
+  raw: string | undefined,
+): "default" | "outline" | "secondary" | "ghost" | "destructive" {
+  switch (raw?.toLowerCase()) {
+    case "primary":
+      return "default";
+    case "borderless":
+    case "ghost":
+    case "link":
+      return "ghost";
+    case "destructive":
+    case "danger":
+      return "destructive";
+    case "secondary":
+      return "secondary";
+    default:
+      return "outline";
+  }
+}
+
+function resolveButtonAction(props: DataRecord): { name: string; context: DataRecord } | null {
+  const rawAction = props.action;
+  const fallbackContext = readRecordProp(props, "actionContext");
+
+  if (isDataRecord(rawAction)) {
+    const evt = rawAction.event;
+
+    if (isDataRecord(evt) && isString(evt.name) && evt.name.trim().length > 0) {
+      return {
+        name: evt.name.trim(),
+        context: isDataRecord(evt.context) ? evt.context : fallbackContext,
+      };
+    }
+
+    if (isString(rawAction.name) && rawAction.name.trim().length > 0) {
+      return {
+        name: rawAction.name.trim(),
+        context: isDataRecord(rawAction.context) ? rawAction.context : fallbackContext,
+      };
+    }
+  } else if (isString(rawAction) && rawAction.trim().length > 0) {
+    return {
+      name: rawAction.trim(),
+      context: fallbackContext,
+    };
+  }
+
+  const actionName = readOptionalStringProp(props, "actionName");
+
+  if (actionName) {
+    return { name: actionName, context: fallbackContext };
+  }
+
+  return null;
+}
+
+function TuulikButtonView({
+  props,
+  buildChild,
+}: {
+  props: DataRecord;
+  buildChild: (id: string, basePath?: string) => React.ReactNode;
+}) {
+  const { busy, executedAction, dispatchHostAction } = useTuulikA2uiHost();
+  const childId = readOptionalStringProp(props, "child");
+
+  const explicitLabel =
+    readStringProp(props, "label") ||
+    readStringProp(props, "text") ||
+    readStringProp(props, "title");
+
+  const variant = resolveButtonVariant(readOptionalStringProp(props, "variant"));
+  const resolvedAction = resolveButtonAction(props);
+  const actionFn = isFunction(props.action) ? props.action : null;
+
+  const isOneShot = resolvedAction ? isOneShotA2uiAction(resolvedAction.name) : actionFn !== null;
+
+  if (isOneShot && executedAction !== null) {
+    return null;
+  }
+
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant={variant}
+      disabled={busy}
+      onClick={() => {
+        if (actionFn) {
+          actionFn();
+
+          return;
+        }
+
+        if (resolvedAction) {
+          void dispatchHostAction(resolvedAction.name, resolvedAction.context);
+        }
+      }}
+    >
+      {childId ? buildChild(childId) : explicitLabel}
+    </Button>
+  );
+}
+
 let cachedCatalogs: Catalog<ReactCatalogComponent>[] | null = null;
 
 export function getTuulikA2uiCatalogs(): Catalog<ReactCatalogComponent>[] {
@@ -451,6 +892,76 @@ export function getTuulikA2uiCatalogs(): Catalog<ReactCatalogComponent>[] {
   const schemaCatalog = Catalog.fromJson(TUULIK_CATALOG_SCHEMA_DOC, "1.0");
 
   const customImpls: ReactCatalogComponent[] = [
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "Row"),
+      ({ props, buildChild }) => (
+        <A2uiRowView props={isDataRecord(props) ? props : {}} buildChild={buildChild} />
+      ),
+    ),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "Column"),
+      ({ props, buildChild }) => (
+        <A2uiColumnView props={isDataRecord(props) ? props : {}} buildChild={buildChild} />
+      ),
+    ),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "List"),
+      ({ props, buildChild }) => (
+        <A2uiListView props={isDataRecord(props) ? props : {}} buildChild={buildChild} />
+      ),
+    ),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "Card"),
+      ({ props, buildChild }) => (
+        <A2uiCardView props={isDataRecord(props) ? props : {}} buildChild={buildChild} />
+      ),
+    ),
+    createComponentImplementation(requireSchemaComponent(schemaCatalog, "Divider"), ({ props }) => (
+      <A2uiDividerView props={isDataRecord(props) ? props : {}} />
+    )),
+    createComponentImplementation(requireSchemaComponent(schemaCatalog, "Icon"), ({ props }) => (
+      <A2uiIconView props={isDataRecord(props) ? props : {}} />
+    )),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "CheckBox"),
+      ({ props }) => <A2uiCheckBoxView props={isDataRecord(props) ? props : {}} />,
+    ),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "TextField"),
+      ({ props }) => <A2uiTextFieldView props={isDataRecord(props) ? props : {}} />,
+    ),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "ChoicePicker"),
+      ({ props }) => <A2uiChoicePickerView props={isDataRecord(props) ? props : {}} />,
+    ),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "Tabs"),
+      ({ props, buildChild }) => (
+        <A2uiTabsView props={isDataRecord(props) ? props : {}} buildChild={buildChild} />
+      ),
+    ),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "DateTimeInput"),
+      ({ props }) => <A2uiDateTimeInputView props={isDataRecord(props) ? props : {}} />,
+    ),
+    createComponentImplementation(requireSchemaComponent(schemaCatalog, "Slider"), ({ props }) => (
+      <A2uiSliderView props={isDataRecord(props) ? props : {}} />
+    )),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "Modal"),
+      ({ props, buildChild }) => (
+        <A2uiModalView props={isDataRecord(props) ? props : {}} buildChild={buildChild} />
+      ),
+    ),
+    createComponentImplementation(requireSchemaComponent(schemaCatalog, "Text"), ({ props }) => (
+      <TuulikTextView props={isDataRecord(props) ? props : {}} />
+    )),
+    createComponentImplementation(
+      requireSchemaComponent(schemaCatalog, "Button"),
+      ({ props, buildChild }) => (
+        <TuulikButtonView props={isDataRecord(props) ? props : {}} buildChild={buildChild} />
+      ),
+    ),
     createComponentImplementation(requireSchemaComponent(schemaCatalog, "Badge"), ({ props }) => (
       <TuulikBadgeView props={isDataRecord(props) ? props : {}} />
     )),
@@ -475,18 +986,15 @@ export function getTuulikA2uiCatalogs(): Catalog<ReactCatalogComponent>[] {
     )),
   ];
 
-  // SAFETY: basicCatalog contains WebComponentImplementation entries compatible with ReactCatalogComponent.
-  const basicComponents = Array.from(basicCatalog.components.values()) as ReactCatalogComponent[];
-
-  // SAFETY: copyWith preserves basicCatalog's component map shape and adds typed ReactCatalogComponent implementations.
+  // SAFETY: copyWith preserves basicCatalog's component map shape and registers only allowlisted components.
   const extendedBasic = basicCatalog.copyWith({
-    components: [...basicComponents, ...customImpls],
+    components: customImpls,
   }) as Catalog<ReactCatalogComponent>;
 
-  // SAFETY: derive preserves basicCatalog entries under TUULIK_A2UI_CATALOG_ID with ReactCatalogComponent implementations.
+  // SAFETY: derive preserves basicCatalog entries under TUULIK_A2UI_CATALOG_ID with only allowlisted components.
   const tuulikCatalog = basicCatalog.derive({
     catalogId: TUULIK_A2UI_CATALOG_ID,
-    components: [...Array.from(basicCatalog.components.keys()), ...customImpls],
+    components: customImpls,
   }) as Catalog<ReactCatalogComponent>;
 
   cachedCatalogs = [extendedBasic, tuulikCatalog];

@@ -1,13 +1,15 @@
 //! `SQLite` DAO for `assistant_threads` and `assistant_messages`.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
+use super::search::escape_sql_like;
 use super::{Storage, parse_db_enum};
 use crate::dto::{
-    AssistantBlockDto, AssistantContextSnapshotDto, AssistantMessageDto,
-    AssistantMessageRole, AssistantThreadDetailDto, AssistantThreadSummaryDto,
-    AssistantTurnStatus, CreateAssistantThreadRequest,
+    A2uiSurfaceActionStateDto, AssistantBlockDto, AssistantContextSnapshotDto,
+    AssistantMessageDto, AssistantMessageRole, AssistantThreadDetailDto,
+    AssistantThreadSummaryDto, AssistantTurnStatus,
+    CreateAssistantThreadRequest,
 };
 use crate::error::CoreError;
 
@@ -331,4 +333,246 @@ impl Storage {
             .unwrap_or_default();
         Ok((reverted_count, content_text, messages))
     }
+
+    /// Look up persisted execution state for an embedded A2UI v1.0 surface.
+    ///
+    /// When `assistant_message_id` is `Some`, queries ONLY that active message
+    /// (never falls back to other messages reusing the same `surface_id`).
+    /// When `None`, matches the most recent active message containing
+    /// `surface_id`.
+    pub fn get_assistant_surface_action_state(
+        &self,
+        assistant_message_id: Option<&str>,
+        surface_id: &str,
+    ) -> Result<Option<A2uiSurfaceActionStateDto>, CoreError> {
+        let sid = surface_id.trim();
+        if sid.is_empty() {
+            return Ok(None);
+        }
+        let mid_opt = assistant_message_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(mid) = mid_opt {
+            let blocks_raw: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT blocks_json FROM assistant_messages
+                     WHERE id = ?1 AND reverted_at IS NULL",
+                    params![mid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(raw) = blocks_raw else {
+                return Ok(None);
+            };
+            let blocks: Vec<AssistantBlockDto> =
+                serde_json::from_str(&raw).unwrap_or_default();
+            return Ok(find_surface_action_state(&blocks, sid));
+        }
+
+        let like_pattern = format!("%{}%", escape_sql_like(sid));
+        let mut stmt = self.conn.prepare(
+            "SELECT blocks_json FROM assistant_messages
+             WHERE reverted_at IS NULL AND blocks_json LIKE ?1 ESCAPE '\\'
+             ORDER BY rowid DESC
+             LIMIT 20",
+        )?;
+        let rows =
+            stmt.query_map(params![like_pattern], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            let raw = row?;
+            let blocks: Vec<AssistantBlockDto> =
+                serde_json::from_str(&raw).unwrap_or_default();
+            if blocks.iter().any(|b| {
+                matches!(
+                    b,
+                    AssistantBlockDto::A2uiSurface { surface_id: s, .. }
+                        if s == sid
+                )
+            }) {
+                return Ok(find_surface_action_state(&blocks, sid));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Persist execution state for an embedded A2UI v1.0 surface inside
+    /// `assistant_messages.blocks_json` atomically.
+    ///
+    /// Returns `Ok(false)` when no matching active message/surface exists.
+    pub fn record_assistant_surface_action_state(
+        &mut self,
+        assistant_message_id: Option<&str>,
+        surface_id: &str,
+        state: &A2uiSurfaceActionStateDto,
+        now_secs: i64,
+    ) -> Result<bool, CoreError> {
+        let sid = surface_id.trim();
+        if sid.is_empty() {
+            return Ok(false);
+        }
+        let mid_opt = assistant_message_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let tx = self.immediate_tx()?;
+        let target: Option<(String, String, Vec<AssistantBlockDto>)> =
+            if let Some(mid) = mid_opt {
+                let row: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT thread_id, blocks_json FROM assistant_messages
+                         WHERE id = ?1 AND reverted_at IS NULL",
+                        params![mid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                row.and_then(|(thread_id, raw)| {
+                    let blocks: Vec<AssistantBlockDto> =
+                        serde_json::from_str(&raw).unwrap_or_default();
+                    let has_surface = blocks.iter().any(|b| {
+                        matches!(
+                            b,
+                            AssistantBlockDto::A2uiSurface { surface_id: s, .. }
+                                if s == sid
+                        )
+                    });
+                    has_surface.then(|| (mid.to_owned(), thread_id, blocks))
+                })
+            } else {
+                let like_pattern = format!("%{}%", escape_sql_like(sid));
+                let candidates: Vec<(String, String, String)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT id, thread_id, blocks_json
+                         FROM assistant_messages
+                         WHERE reverted_at IS NULL
+                           AND blocks_json LIKE ?1 ESCAPE '\\'
+                         ORDER BY rowid DESC
+                         LIMIT 20",
+                    )?;
+                    let mapped = stmt
+                        .query_map(params![like_pattern], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        })?;
+                    mapped.collect::<Result<Vec<_>, _>>()?
+                };
+                candidates.into_iter().find_map(|(id, thread_id, raw)| {
+                    let blocks: Vec<AssistantBlockDto> =
+                        serde_json::from_str(&raw).unwrap_or_default();
+                    let has_surface = blocks.iter().any(|b| {
+                        matches!(
+                            b,
+                            AssistantBlockDto::A2uiSurface { surface_id: s, .. }
+                                if s == sid
+                        )
+                    });
+                    has_surface.then_some((id, thread_id, blocks))
+                })
+            };
+
+        let Some((row_id, thread_id, mut blocks)) = target else {
+            return Ok(false);
+        };
+        let mut updated = false;
+        for block in &mut blocks {
+            if let AssistantBlockDto::A2uiSurface {
+                surface_id: s,
+                action_state,
+                ..
+            } = block
+                && s == sid
+            {
+                *action_state = Some(state.clone());
+                updated = true;
+            }
+        }
+        if !updated {
+            return Ok(false);
+        }
+        let next_json = serde_json::to_string(&blocks)?;
+        tx.execute(
+            "UPDATE assistant_messages
+             SET blocks_json = ?2
+             WHERE id = ?1 AND reverted_at IS NULL",
+            params![row_id, next_json],
+        )?;
+        tx.execute(
+            "UPDATE assistant_threads SET updated_at = ?2 WHERE id = ?1",
+            params![thread_id, now_secs],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+}
+
+fn find_surface_action_state(
+    blocks: &[AssistantBlockDto],
+    surface_id: &str,
+) -> Option<A2uiSurfaceActionStateDto> {
+    blocks.iter().find_map(|b| match b {
+        AssistantBlockDto::A2uiSurface {
+            surface_id: s,
+            action_state,
+            ..
+        } if s == surface_id => action_state.clone(),
+        _ => None,
+    })
+}
+
+/// Atomically mark any active embedded A2UI surface matching `undo_token` as
+/// undone inside the caller's `undo_audit_action` transaction.
+pub(crate) fn mark_assistant_surface_undone_by_token_tx(
+    tx: &Transaction<'_>,
+    undo_token: &str,
+    now_secs: i64,
+) -> Result<usize, CoreError> {
+    let token = undo_token.trim();
+    if token.is_empty() {
+        return Ok(0);
+    }
+    let like_pattern = format!("%{}%", escape_sql_like(token));
+    let rows: Vec<(String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, thread_id, blocks_json
+             FROM assistant_messages
+             WHERE reverted_at IS NULL
+               AND blocks_json LIKE ?1 ESCAPE '\\'",
+        )?;
+        let mapped = stmt.query_map(params![like_pattern], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        mapped.collect::<Result<Vec<_>, _>>()?
+    };
+
+    let mut updated_rows = 0usize;
+    for (id, thread_id, raw) in rows {
+        let mut blocks: Vec<AssistantBlockDto> =
+            serde_json::from_str(&raw).unwrap_or_default();
+        let mut changed = false;
+        for block in &mut blocks {
+            if let AssistantBlockDto::A2uiSurface {
+                action_state: Some(state),
+                ..
+            } = block
+                && state.undo_token.as_deref() == Some(token)
+                && !state.undone
+            {
+                state.undone = true;
+                "已撤销操作".clone_into(&mut state.message);
+                changed = true;
+            }
+        }
+        if changed {
+            let next_json = serde_json::to_string(&blocks)?;
+            tx.execute(
+                "UPDATE assistant_messages SET blocks_json = ?2 WHERE id = ?1",
+                params![id, next_json],
+            )?;
+            tx.execute(
+                "UPDATE assistant_threads SET updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_secs],
+            )?;
+            updated_rows = updated_rows.saturating_add(1);
+        }
+    }
+    Ok(updated_rows)
 }

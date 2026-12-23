@@ -8,7 +8,7 @@ pub mod dto;
 pub mod guard;
 pub mod outbox;
 
-pub use self::approval_exec::PreparedMcpUnsubscribe;
+pub use self::approval_exec::{PreparedMcpSendEmail, PreparedMcpUnsubscribe};
 pub use self::dto::{
     BatchApprovalItemResultDto, BatchApprovalResultStatus, CleanupAction,
     CleanupExecutionStatus, CleanupMessageErrorDto, CleanupPlanDto,
@@ -22,6 +22,6 @@ pub use self::dto::{
 pub use self::guard::{MessageProtectionCheck, is_sender_whitelisted};
 pub use self::outbox::{
     DEFAULT_MUTATION_MAX_RETRIES, McpHighRiskUnsubscribePayload,
-    NewMutationBatch, compute_mutation_backoff_secs,
-    compute_mutation_idempotency_key,
+    McpSendEmailApprovalPayload, NewMutationBatch,
+    compute_mutation_backoff_secs, compute_mutation_idempotency_key,
 };

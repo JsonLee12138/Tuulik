@@ -30,7 +30,8 @@ pub use self::cli_auth::{launch_ai_cli_login, launch_ai_cli_login_async};
 pub use self::direct_api::{DirectApiBackend, DirectApiSlot};
 pub use self::dock_bridge::{
     LocalLlmBridge, detect_local_ai_tools, detect_local_ai_tools_async,
-    local_llm_bridge, register_local_llm_bridge,
+    enforce_read_only_mcp_server, local_llm_bridge, readonly_mcp_server,
+    register_local_llm_bridge, register_readonly_mcp_server,
 };
 use crate::error::AiError;
 use crate::http::{

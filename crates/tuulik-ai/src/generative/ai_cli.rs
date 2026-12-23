@@ -14,7 +14,8 @@ use ai_dock::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::dock_bridge::{
-    bridge_cancel_token, map_dock_error, shared_ai_dock, tokens_u32,
+    apply_readonly_mcp_to_task, bridge_cancel_token, map_dock_error,
+    shared_ai_dock, tokens_u32,
 };
 use super::{
     DiscoveredModel, GenerativeSlot, ModelLatencyResult, RawPromptResponse,
@@ -437,6 +438,8 @@ impl AiCliSlot {
         if let Some(max_tokens) = request.max_output_tokens {
             task = task.with_max_output_tokens(max_tokens.max(32));
         }
+        let (next_task, _) = apply_readonly_mcp_to_task(task, None);
+        task = next_task;
 
         let res = dock
             .dispatch(&profile, task)

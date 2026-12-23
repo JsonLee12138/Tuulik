@@ -8,7 +8,8 @@ export type ApprovalProposalKind =
   | "highRiskUnsubscribe"
   | "highRiskRuleChange"
   | "updateCategory"
-  | "deleteCategory";
+  | "deleteCategory"
+  | "sendEmail";
 
 type ApprovalProposalSource =
   | "mcpClient"
@@ -95,6 +96,7 @@ export interface ApprovalProposalSummary {
   source: ApprovalProposalSource;
   createdAt: string;
   scheduledWindow: string | null;
+  payloadPreview?: import("@/lib/utils").DataRecord | null;
 }
 
 export interface AiRoutingStatus {
@@ -1628,6 +1630,8 @@ export const TUULIK_COMMANDS = {
   getApprovalPolicy: "get_approval_policy",
   saveApprovalPolicy: "save_approval_policy",
   consumePendingApprovalReview: "consume_pending_approval_review",
+  openApprovalWindow: "open_approval_window",
+  closeApprovalWindow: "close_approval_window",
   listAuditLogs: "list_audit_logs",
   undoAuditAction: "undo_audit_action",
   getCliInstallStatus: "get_cli_install_status",
@@ -1658,6 +1662,7 @@ export const TUULIK_COMMANDS = {
   sendAssistantMessage: "send_assistant_message",
   cancelAssistantRun: "cancel_assistant_run",
   executeAssistantA2uiAction: "execute_assistant_a2ui_action",
+  recordAssistantRepairLesson: "record_assistant_repair_lesson",
   getPrivacySettings: "get_privacy_settings",
   savePrivacySettings: "save_privacy_settings",
   getMessageOtpDisplay: "get_message_otp_display",
@@ -1739,6 +1744,7 @@ export interface PrivacySettings {
 type DiagnosticEventCode =
   | "a2ui.zod_validation_failed"
   | "a2ui.validation_rejected"
+  | "a2ui.action_execution_failed"
   | "ui.react_error_boundary"
   | "ui.unhandled_rejection"
   | "ipc.deserialization_failed"
@@ -1774,6 +1780,16 @@ type AssistantTurnStatus = "running" | "completed" | "cancelled" | "error";
 
 type AssistantToolStatus = "running" | "completed" | "error";
 
+export interface A2uiSurfaceActionState {
+  actionName: string;
+  status: string;
+  message: string;
+  undoToken?: string | null;
+  approvalId?: string | null;
+  undone: boolean;
+  executedAt?: string;
+}
+
 export type AssistantBlock =
   | { type: "thinking"; id: string; text: string; running?: boolean }
   | {
@@ -1790,6 +1806,7 @@ export type AssistantBlock =
       type: "a2uiSurface";
       surfaceId: string;
       messages: import("@/lib/utils").DataRecord[];
+      actionState?: A2uiSurfaceActionState | null;
     };
 
 export interface AssistantContextSnapshot {
@@ -1854,9 +1871,11 @@ export interface RevertAssistantMessageResult {
 }
 
 export interface ExecuteAssistantA2uiActionInput {
+  assistantMessageId?: string;
   surfaceId: string;
   actionName: string;
   context: import("@/lib/utils").DataRecord;
+  confirmedInUi?: boolean;
 }
 
 export interface ExecuteAssistantA2uiActionResponse {
@@ -1864,6 +1883,19 @@ export interface ExecuteAssistantA2uiActionResponse {
   message: string;
   undoToken?: string | null;
   approvalId?: string | null;
+  alreadyExecuted?: boolean;
+}
+
+export interface RecordAssistantRepairLessonInput {
+  kind: string;
+  target: string;
+  errorCode?: string | null;
+  lesson: string;
+}
+
+export interface RecordAssistantRepairLessonResponse {
+  auditId: string;
+  stored: boolean;
 }
 
 type AssistantStreamEventKind =
@@ -1992,6 +2024,8 @@ export interface TuulikTransport {
   getApprovalPolicy(): Promise<ApprovalPolicy>;
   saveApprovalPolicy(input: SaveApprovalPolicyInput): Promise<ApprovalPolicy>;
   consumePendingApprovalReview?(): Promise<ApprovalReviewWakePayload | null>;
+  openApprovalWindow?(): Promise<void>;
+  closeApprovalWindow?(): Promise<void>;
   listAuditLogs(input?: ListAuditLogsInput): Promise<ListAuditLogsResult>;
   undoAuditAction(input: UndoAuditActionInput): Promise<UndoAuditActionResult>;
   getCliInstallStatus(): Promise<CliInstallStatus>;
@@ -2032,6 +2066,9 @@ export interface TuulikTransport {
   executeAssistantA2uiAction?(
     input: ExecuteAssistantA2uiActionInput,
   ): Promise<ExecuteAssistantA2uiActionResponse>;
+  recordAssistantRepairLesson?(
+    input: RecordAssistantRepairLessonInput,
+  ): Promise<RecordAssistantRepairLessonResponse>;
   getPrivacySettings?(): Promise<PrivacySettings>;
   savePrivacySettings?(settings: PrivacySettings): Promise<PrivacySettings>;
   getMessageOtpDisplay?(messageId: string): Promise<MessageOtpDisplay>;

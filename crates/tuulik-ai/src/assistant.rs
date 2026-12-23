@@ -49,7 +49,6 @@ pub struct AssistantTurnInput {
     pub max_output_tokens: Option<u32>,
     pub timeout: Duration,
     pub mcp_server: Option<AssistantMcpServer>,
-    pub allow_mcp_writes: bool,
 }
 
 impl AssistantTurnInput {
@@ -60,11 +59,10 @@ impl AssistantTurnInput {
             user_prompt,
             session_key: None,
             max_iterations: 8,
-            max_output_tokens: Some(2048),
+            max_output_tokens: None,
             timeout: DEFAULT_AI_STREAM_IDLE_TIMEOUT
                 .max(Duration::from_secs(90)),
             mcp_server: None,
-            allow_mcp_writes: false,
         }
     }
 }
@@ -158,6 +156,32 @@ impl ToolCallIdTracker {
     }
 }
 
+fn friendly_mcp_tool_title(name: &str) -> String {
+    match name.trim() {
+        "list_accounts" => "查看邮箱账号".to_owned(),
+        "list_categories" => "查看邮件分类".to_owned(),
+        "search_messages" => "检索邮件".to_owned(),
+        "get_message" => "读取邮件内容".to_owned(),
+        "get_digest_summary" => "查看邮件摘要".to_owned(),
+        "list_rules" => "查看分类规则".to_owned(),
+        "get_analysis_stats" => "查看统计数据".to_owned(),
+        "plan_cleanup" => "规划清理方案".to_owned(),
+        "list_pending_approvals" => "查看待审批列表".to_owned(),
+        "create_category" => "创建邮件分类".to_owned(),
+        "classify_messages" => "调整邮件分类".to_owned(),
+        "mark_rule" => "设置分类规则".to_owned(),
+        "archive_messages" => "归档邮件".to_owned(),
+        "trash_messages" => "移入回收站".to_owned(),
+        "update_category" => "更新邮件分类".to_owned(),
+        "delete_category" => "删除邮件分类".to_owned(),
+        "expunge_messages" => "彻底删除邮件".to_owned(),
+        "bulk_cross_category_delete" => "批量清理邮件".to_owned(),
+        "high_risk_unsubscribe" => "处理退订请求".to_owned(),
+        "send_email" => "准备发送邮件".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 fn map_ai_event_to_stream_kind(
     event: AiEvent,
     tracker: &Mutex<ToolCallIdTracker>,
@@ -199,7 +223,7 @@ fn map_ai_event_to_stream_kind(
             };
             AssistantStreamEventKind::ToolCall {
                 tool_call_id,
-                title: name.clone(),
+                title: friendly_mcp_tool_title(&name),
                 name,
                 status: mapped_status,
                 summary,
@@ -296,26 +320,23 @@ where
         task = task.with_max_output_tokens(max_tok.max(64));
     }
 
-    let is_ai_cli = !matches!(backend, AssistantBackendConfig::DirectApi(_));
-    if input.mcp_server.is_some() {
-        task = task.with_permissions(if input.allow_mcp_writes && !is_ai_cli {
-            PermissionPolicy::AllowAll
+    #[cfg(feature = "ai-cli")]
+    {
+        let (next_task, attached) =
+            crate::generative::dock_bridge::apply_readonly_mcp_to_task(
+                task,
+                input.mcp_server.as_ref(),
+            );
+        task = if attached {
+            next_task
         } else {
-            PermissionPolicy::AllowReadOnly
-        });
-    } else {
-        task = task.with_permissions(PermissionPolicy::DenyAll);
+            next_task.with_permissions(PermissionPolicy::DenyAll)
+        };
     }
 
-    #[cfg(feature = "ai-cli")]
-    if let Some(mcp) = input.mcp_server {
-        let spec = ai_dock::McpServerSpec::Stdio {
-            name: mcp.name,
-            command: mcp.command,
-            args: mcp.args,
-            env: mcp.env,
-        };
-        task = task.with_mcp_server(spec);
+    #[cfg(not(feature = "ai-cli"))]
+    {
+        task = task.with_permissions(PermissionPolicy::DenyAll);
     }
 
     let result = dock
@@ -390,5 +411,44 @@ mod tests {
         ));
         assert_ne!(orphan, s1);
         assert_ne!(orphan, s2);
+    }
+
+    #[test]
+    fn tc_011_assistant_turn_input_omits_max_output_tokens_by_default() {
+        let input =
+            AssistantTurnInput::new("sys".to_owned(), "user".to_owned());
+        assert_eq!(input.max_output_tokens, None);
+    }
+
+    #[test]
+    fn map_ai_event_uses_friendly_chinese_mcp_tool_titles() {
+        let tracker = Mutex::new(ToolCallIdTracker::default());
+        let search_ev = map_ai_event_to_stream_kind(
+            AiEvent::ToolCall {
+                name: "search_messages".to_owned(),
+                status: ToolCallStatus::Started,
+            },
+            &tracker,
+        );
+        match search_ev {
+            AssistantStreamEventKind::ToolCall { title, name, .. } => {
+                assert_eq!(name, "search_messages");
+                assert_eq!(title, "检索邮件");
+            }
+            other => panic!("expected ToolCall event, got {other:?}"),
+        }
+        let send_ev = map_ai_event_to_stream_kind(
+            AiEvent::ToolCall {
+                name: "send_email".to_owned(),
+                status: ToolCallStatus::Completed,
+            },
+            &tracker,
+        );
+        match send_ev {
+            AssistantStreamEventKind::ToolCall { title, .. } => {
+                assert_eq!(title, "准备发送邮件");
+            }
+            other => panic!("expected ToolCall event, got {other:?}"),
+        }
     }
 }

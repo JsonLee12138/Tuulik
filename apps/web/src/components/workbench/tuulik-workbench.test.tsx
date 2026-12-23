@@ -13,6 +13,7 @@ import {
   DEFAULT_MOCK_CATEGORIES,
   DEFAULT_MOCK_CREDENTIALS,
   DEFAULT_MOCK_DAEMON_STATUS,
+  createDefaultMockMessages,
   type TuulikTransport,
 } from "@/services/transport";
 import { TuulikWorkbench } from "./tuulik-workbench";
@@ -753,5 +754,103 @@ describe("TuulikWorkbench Core Interactions", () => {
       expect(cancelSpy).toHaveBeenCalledTimes(1);
     });
     expect(await screen.findByText("已取消批量 AI 分类")).toBeInTheDocument();
+  });
+
+  it("falls back to the first remaining message when the selected message is permanently deleted", async () => {
+    const user = userEvent.setup();
+    const initialMessages = createDefaultMockMessages().slice(0, 2);
+    const [firstMsg, secondMsg] = initialMessages;
+    let remaining = [...initialMessages];
+
+    const transport = new BrowserMockTransport({ messages: remaining });
+    vi.spyOn(transport, "listMessages").mockImplementation(async () => ({
+      items: remaining.map(({ bodyText, sanitizedHtmlUrl: _html, attachments, ...summary }) => ({
+        ...summary,
+        snippet: bodyText.slice(0, 80),
+        hasAttachments: attachments.length > 0,
+      })),
+      total: remaining.length,
+      hasMore: false,
+      nextCursor: undefined,
+    }));
+    vi.spyOn(transport, "getMessageDetail").mockImplementation(async ({ messageId }) => {
+      const found = remaining.find((msg) => msg.id === messageId);
+
+      if (!found) {
+        throw new Error(`not found: message \`${messageId}\``);
+      }
+
+      return found;
+    });
+
+    const queryClient = createTestQueryClient();
+    render(
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
+        <TuulikWorkbench onNavigateToSettings={vi.fn()} />
+      </AppProviders>,
+    );
+
+    const secondRow = await screen.findByText(secondMsg!.subject);
+    await user.click(secondRow);
+    expect(
+      await screen.findByRole("heading", { level: 2, name: secondMsg!.subject }),
+    ).toBeInTheDocument();
+
+    // Simulate external permanent deletion (expunge) of the selected message.
+    remaining = [firstMsg!];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() });
+    });
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: firstMsg!.subject }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("邮件详情加载失败")).toBeNull();
+  });
+
+  it("shows empty reading state when the last remaining message is permanently deleted", async () => {
+    const [onlyMsg] = createDefaultMockMessages().slice(0, 1);
+    let remaining = [onlyMsg!];
+
+    const transport = new BrowserMockTransport({ messages: remaining });
+    vi.spyOn(transport, "listMessages").mockImplementation(async () => ({
+      items: remaining.map(({ bodyText, sanitizedHtmlUrl: _html, attachments, ...summary }) => ({
+        ...summary,
+        snippet: bodyText.slice(0, 80),
+        hasAttachments: attachments.length > 0,
+      })),
+      total: remaining.length,
+      hasMore: false,
+      nextCursor: undefined,
+    }));
+    vi.spyOn(transport, "getMessageDetail").mockImplementation(async ({ messageId }) => {
+      const found = remaining.find((msg) => msg.id === messageId);
+
+      if (!found) {
+        throw new Error(`not found: message \`${messageId}\``);
+      }
+
+      return found;
+    });
+
+    const queryClient = createTestQueryClient();
+    render(
+      <AppProviders queryClient={queryClient} transport={transport} defaultThemePreference="light">
+        <TuulikWorkbench onNavigateToSettings={vi.fn()} />
+      </AppProviders>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: onlyMsg!.subject }),
+    ).toBeInTheDocument();
+
+    // Simulate external permanent deletion of the final message.
+    remaining = [];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() });
+    });
+
+    expect(await screen.findByText("暂无可阅读邮件")).toBeInTheDocument();
+    expect(screen.queryByText("邮件详情加载失败")).toBeNull();
   });
 });

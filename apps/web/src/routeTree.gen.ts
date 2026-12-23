@@ -10,12 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ApprovalReviewRouteImport } from './routes/approval-review'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SettingsCredentialsRouteImport } from './routes/settings_.credentials'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApprovalReviewRoute = ApprovalReviewRouteImport.update({
+  id: '/approval-review',
+  path: '/approval-review',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -31,30 +37,39 @@ const SettingsCredentialsRoute = SettingsCredentialsRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/approval-review': typeof ApprovalReviewRoute
   '/settings': typeof SettingsRoute
   '/settings/credentials': typeof SettingsCredentialsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/approval-review': typeof ApprovalReviewRoute
   '/settings': typeof SettingsRoute
   '/settings/credentials': typeof SettingsCredentialsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/approval-review': typeof ApprovalReviewRoute
   '/settings': typeof SettingsRoute
   '/settings_/credentials': typeof SettingsCredentialsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/settings' | '/settings/credentials'
+  fullPaths: '/' | '/approval-review' | '/settings' | '/settings/credentials'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/settings' | '/settings/credentials'
-  id: '__root__' | '/' | '/settings' | '/settings_/credentials'
+  to: '/' | '/approval-review' | '/settings' | '/settings/credentials'
+  id:
+    | '__root__'
+    | '/'
+    | '/approval-review'
+    | '/settings'
+    | '/settings_/credentials'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ApprovalReviewRoute: typeof ApprovalReviewRoute
   SettingsRoute: typeof SettingsRoute
   SettingsCredentialsRoute: typeof SettingsCredentialsRoute
 }
@@ -66,6 +81,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/approval-review': {
+      id: '/approval-review'
+      path: '/approval-review'
+      fullPath: '/approval-review'
+      preLoaderRoute: typeof ApprovalReviewRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -87,6 +109,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ApprovalReviewRoute: ApprovalReviewRoute,
   SettingsRoute: SettingsRoute,
   SettingsCredentialsRoute: SettingsCredentialsRoute,
 }

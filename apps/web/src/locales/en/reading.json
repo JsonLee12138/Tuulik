@@ -3,6 +3,8 @@
   "loadingLabel": "Loading message details",
   "emptyTitle": "Select a message to read",
   "emptyDescription": "View message content, attachments, and sender details here.",
+  "noMessagesTitle": "No messages to read",
+  "noMessagesDescription": "This list is empty. New messages or another folder will appear here.",
   "loadErrorTitle": "Failed to load message",
   "loadErrorFallback": "Unable to load message details. Please try again later.",
   "backToList": "Back to list",

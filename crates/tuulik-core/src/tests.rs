@@ -1733,6 +1733,55 @@ fn distillation_approval_propagates_os_auth_verified_to_dto_and_audit() {
     assert_eq!(verified_flag, 1);
 }
 
+/// [TC-004] Directly calling `Storage::apply_approved_proposal_atomic` on an
+/// `ApprovalKind::SendEmail` proposal fails closed even when
+/// `os_auth_verified == true`.
+#[test]
+fn tc_004_apply_approved_send_email_fails_closed_in_core() {
+    let mut storage = Storage::open_in_memory().expect("open");
+    let now = 1_760_000_000_i64;
+    storage
+        .enqueue_approval(&crate::NewApprovalProposal {
+            id: "prop-send-fail-closed".to_owned(),
+            kind: crate::ApprovalKind::SendEmail,
+            title: "发送测试邮件".to_owned(),
+            affected_count: 1,
+            source: crate::ApprovalSource::McpClient,
+            payload_json: serde_json::json!({
+                "accountId": "acc-1",
+                "accountEmail": "me@example.com",
+                "to": ["bob@example.com"],
+                "cc": [],
+                "bcc": [],
+                "subject": "Test",
+                "bodyText": "Body",
+                "bodyHtml": null,
+                "reason": "test"
+            })
+            .to_string(),
+            urgent_interactive: false,
+            created_at: "2026-06-01T00:00:00Z".to_owned(),
+            scheduled_window: Some("02:30".to_owned()),
+        })
+        .expect("enqueue");
+    let record = storage
+        .get_approval("prop-send-fail-closed")
+        .expect("get")
+        .expect("record");
+    let dto = storage
+        .apply_approved_proposal_atomic(&record, Some("ok"), true, now)
+        .expect("apply");
+    assert_eq!(dto.status, crate::BatchApprovalResultStatus::Failed);
+    let still_pending = storage
+        .get_approval("prop-send-fail-closed")
+        .expect("get after")
+        .expect("record after");
+    assert_eq!(
+        still_pending.status,
+        crate::ApprovalStatus::PendingBatchReview
+    );
+}
+
 #[test]
 fn polish_folder_filtering_counts_starred_restore_spam_and_delete_account() {
     use crate::cleanup::{CleanupAction, ExecuteCleanupRequest};
@@ -7367,4 +7416,296 @@ fn clear_sync_checkpoints_preserves_absent_sentinels_and_triage_metadata() {
         .expect("msg exists");
     assert_eq!(detail.category_id, "finance");
     assert!(detail.is_starred);
+}
+
+fn seed_reader_message(
+    service: &TuulikService,
+    account_id: &str,
+    msg_id: &str,
+    remote_uid: i64,
+    body_text: &str,
+    body_html: Option<&str>,
+) {
+    service
+        .upsert_message_record(&crate::NewMessageRecord {
+            id: msg_id.to_owned(),
+            account_id: account_id.to_owned(),
+            remote_uid,
+            thread_id: format!("thr-{msg_id}"),
+            rfc_message_id: Some(format!("<{msg_id}@example.com>")),
+            reply_to_email: None,
+            in_reply_to: None,
+            references_header: None,
+            from_name: Some("Tester".to_owned()),
+            from_email: "sender@example.com".to_owned(),
+            from_domain: "example.com".to_owned(),
+            to_emails: vec!["me@example.com".to_owned()],
+            cc_emails: Vec::new(),
+            subject: "测试邮件".to_owned(),
+            snippet: body_text.chars().take(60).collect(),
+            body_text: body_text.to_owned(),
+            body_html: body_html.map(str::to_owned),
+            attachments: Vec::new(),
+            list_id: None,
+            list_unsubscribe: None,
+            list_unsub_post: None,
+            folder_role: Some(FolderRole::Inbox),
+            remote_msg_id: None,
+            body_truncated: false,
+            category_id: "work".to_owned(),
+            urgency: Urgency::Digest,
+            triage_source: TriageSource::Fallback,
+            is_read: false,
+            is_starred: false,
+            received_at: 1_796_400_000 + remote_uid,
+        })
+        .expect("seed reader message");
+}
+
+#[test]
+fn tc_004_empty_shell_html_falls_back_to_plaintext_render() {
+    let storage = Storage::open_in_memory().expect("in-memory db");
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+    service
+        .add_account(&NewAccount {
+            id: "acc-tc004".to_owned(),
+            email: "me@example.com".to_owned(),
+            display_name: "Me".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-tc004".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_796_400_000,
+        })
+        .expect("create account");
+
+    let expected_body = "你好，这是一封测试邮件，用于验证邮件发送功能。";
+    let shell_cases = [
+        ("msg-shell-p", "<p></p>"),
+        ("msg-shell-nbsp", "<div><br>&nbsp;</div>"),
+        (
+            "msg-shell-style-zw",
+            "<style>body { color: red; }</style><p>&#8203;</p>",
+        ),
+    ];
+
+    for (idx, (msg_id, shell_html)) in shell_cases.into_iter().enumerate() {
+        seed_reader_message(
+            &service,
+            "acc-tc004",
+            msg_id,
+            i64::try_from(idx + 1).expect("uid"),
+            expected_body,
+            Some(shell_html),
+        );
+        let rendered = service
+            .render_message_html_with_options(msg_id, false, false)
+            .expect("render shell message");
+        assert!(
+            rendered.is_plaintext,
+            "{msg_id} with shell HTML `{shell_html}` must fall back to plaintext"
+        );
+        assert!(
+            rendered.html.contains(expected_body),
+            "{msg_id} must render body_text fallback"
+        );
+        let doc = crate::wrap_email_document_with_theme(
+            &rendered.html,
+            crate::EmailRenderTheme::Dark,
+            rendered.is_plaintext,
+        );
+        assert!(doc.contains("background:#0d0f14;color:#e5e7eb"));
+        assert!(!doc.contains("background:#ffffff;color:#171717"));
+    }
+}
+
+#[test]
+fn tc_005_image_only_html_stays_html_while_tracking_pixel_only_falls_back() {
+    let storage = Storage::open_in_memory().expect("in-memory db");
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+    service
+        .add_account(&NewAccount {
+            id: "acc-tc004".to_owned(),
+            email: "me@example.com".to_owned(),
+            display_name: "Me".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-tc004".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_796_400_000,
+        })
+        .expect("create account");
+
+    seed_reader_message(
+        &service,
+        "acc-tc004",
+        "msg-img-only",
+        10,
+        "",
+        Some("<img src=\"https://cdn.example/banner.png\" alt=\"banner\">"),
+    );
+    let img_rendered = service
+        .render_message_html_with_options("msg-img-only", false, false)
+        .expect("render image-only html");
+    assert!(!img_rendered.is_plaintext);
+    assert!(img_rendered.has_remote_images);
+    assert!(
+        img_rendered
+            .html
+            .contains("data-tuulik-src=\"https://cdn.example/banner.png\"")
+    );
+
+    seed_reader_message(
+        &service,
+        "acc-tc004",
+        "msg-pixel-only",
+        11,
+        "追踪像素剥离后的纯文本正文",
+        Some(
+            "<p><img width=\"1\" height=\"1\" src=\"https://track.example/p.gif\"></p>",
+        ),
+    );
+    let pixel_rendered = service
+        .render_message_html_with_options("msg-pixel-only", false, false)
+        .expect("render tracking-pixel-only html");
+    assert!(pixel_rendered.is_plaintext);
+    assert!(pixel_rendered.html.contains("追踪像素剥离后的纯文本正文"));
+}
+
+#[test]
+fn tc_006_mcp_send_email_rejects_shell_only_html_and_normalizes_shell_when_text_present()
+ {
+    let storage = Storage::open_in_memory().expect("in-memory db");
+    let service = TuulikService::new(
+        storage,
+        PlatformAdapters::headless_default(),
+        BatchedApprovalPolicy::default(),
+        ServiceRuntimeInfo::default(),
+    );
+    service
+        .add_account(&NewAccount {
+            id: "acc-tc006".to_owned(),
+            email: "me@example.com".to_owned(),
+            display_name: "Me".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "tuulik.mail:acc-tc006".to_owned(),
+            imap_host: "imap.gmail.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.gmail.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_796_400_000,
+        })
+        .expect("add account");
+
+    for shell_html in ["<p></p>", "<div>&nbsp;</div>"] {
+        let direct_err = service
+            .prepare_direct_confirmed_send_email(
+                &crate::mcp::types::McpSendEmailRequest {
+                    account_id: Some("acc-tc006".to_owned()),
+                    to: vec!["alice@example.com".to_owned()],
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    subject: "S".to_owned(),
+                    body_text: Some(String::new()),
+                    body_html: Some(shell_html.to_owned()),
+                    reason: None,
+                    urgent_interactive: None,
+                },
+            )
+            .expect_err("direct confirmed send_email must reject shell HTML");
+        assert!(matches!(direct_err, CoreError::InvalidInput(_)));
+
+        let mcp_err = service
+            .call_mcp_tool(
+                McpAccessMode::ReadWrite,
+                "send_email",
+                serde_json::json!({
+                    "to": ["alice@example.com"],
+                    "subject": "S",
+                    "bodyText": "",
+                    "bodyHtml": shell_html
+                }),
+                false,
+            )
+            .expect_err("MCP enqueue must reject shell-only HTML");
+        assert!(mcp_err.message.contains("bodyText or bodyHtml"));
+    }
+
+    let (prepared, _email) = service
+        .prepare_direct_confirmed_send_email(
+            &crate::mcp::types::McpSendEmailRequest {
+                account_id: Some("acc-tc006".to_owned()),
+                to: vec!["alice@example.com".to_owned()],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "S".to_owned(),
+                body_text: Some("Hello".to_owned()),
+                body_html: Some("<p></p>".to_owned()),
+                reason: None,
+                urgent_interactive: None,
+            },
+        )
+        .expect("text with shell HTML succeeds and normalizes");
+    assert_eq!(prepared.body_html, "");
+    assert_eq!(prepared.body_text, "Hello");
+}
+
+#[test]
+fn tc_007_html_has_visible_content_boundary_cases() {
+    for empty_case in [
+        "",
+        "   ",
+        "<p></p>",
+        "<div><br>&nbsp;</div>",
+        "<!-- <img src=\"x\"> -->",
+        "<style>img{background:url(<img>)}</style>",
+        "<style/><img src=\"x\"></style>",
+        "<svg><img src=\"x\"></svg>",
+        "<template><img src=\"x\"></template>",
+        "<img>",
+        "<img alt=\"missing-src\">",
+        "<imgx src=\"x\">",
+        "<p>&#8203;&#xfeff;</p>",
+        "<!-- <img src=\"x\">",
+    ] {
+        assert!(
+            !crate::html_has_visible_content(empty_case),
+            "expected false for `{empty_case}`"
+        );
+    }
+
+    for visible_case in [
+        "<p>hi</p>",
+        "<IMG SRC=\"cid:1\">",
+        "<img data-tuulik-src=\"https://cdn.example/a.png\">",
+        "<div>你好</div>",
+    ] {
+        assert!(
+            crate::html_has_visible_content(visible_case),
+            "expected true for `{visible_case}`"
+        );
+    }
 }

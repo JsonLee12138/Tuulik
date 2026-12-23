@@ -152,6 +152,7 @@ impl HybridMcpBackend {
             "expunge_messages"
                 | "bulk_cross_category_delete"
                 | "high_risk_unsubscribe"
+                | "send_email"
         ) && arguments
             .get("urgentInteractive")
             .and_then(Value::as_bool)

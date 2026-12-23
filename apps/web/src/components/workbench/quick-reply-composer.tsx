@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ReplyIcon, SendIcon } from "@animateicons/react/lucide";
 import { AlertCircleIcon, AlertTriangleIcon, ChevronDownIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { cn } from "@/lib/utils";
@@ -328,7 +329,7 @@ export function QuickReplyComposer({
           </div>
         )}
 
-        <textarea
+        <Textarea
           ref={textareaRef}
           autoFocus
           aria-label={t("textareaAriaLabel")}

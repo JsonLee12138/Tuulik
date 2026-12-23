@@ -603,8 +603,10 @@ pub fn build_compose_rfc5322(
     };
     let encoded_subject = encode_rfc2047_utf8_base64(&subject);
 
+    let has_visible_html =
+        tuulik_core::html_has_visible_content(&input.body_html);
     if input.body_text.trim().is_empty()
-        && input.body_html.trim().is_empty()
+        && !has_visible_html
         && input.attachments.is_empty()
     {
         return Err(MailError::Encoding(
@@ -644,15 +646,8 @@ pub fn build_compose_rfc5322(
     } else {
         input.body_text.as_str()
     };
-    let html_effective = if input.body_html.trim().is_empty() {
-        "<p></p>".to_owned()
-    } else {
-        input.body_html.clone()
-    };
     let plain_b64 = encode_utf8_base64_body(plain_effective);
-    let html_b64 = encode_utf8_base64_body(&html_effective);
 
-    let alt_boundary = format!("=_tuulik_alt_{}", Uuid::new_v4().simple());
     let mut raw = String::new();
     let _ = write!(raw, "From: {from_header}\r\n");
     if !to_addrs.is_empty() {
@@ -672,25 +667,36 @@ pub fn build_compose_rfc5322(
     raw.push_str("MIME-Version: 1.0\r\n");
     raw.push_str("X-Mailer: Tuulik\r\n");
 
-    let mut alt_block = String::new();
-    let _ = write!(alt_block, "--{alt_boundary}\r\n");
-    alt_block.push_str("Content-Type: text/plain; charset=UTF-8\r\n");
-    alt_block.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
-    alt_block.push_str(&plain_b64);
-    alt_block.push_str("\r\n");
-    let _ = write!(alt_block, "--{alt_boundary}\r\n");
-    alt_block.push_str("Content-Type: text/html; charset=UTF-8\r\n");
-    alt_block.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
-    alt_block.push_str(&html_b64);
-    alt_block.push_str("\r\n");
-    let _ = write!(alt_block, "--{alt_boundary}--\r\n");
+    let (body_content_type, body_payload) = if has_visible_html {
+        let html_b64 = encode_utf8_base64_body(&input.body_html);
+        let alt_boundary = format!("=_tuulik_alt_{}", Uuid::new_v4().simple());
+        let mut alt_block = String::new();
+        let _ = write!(alt_block, "--{alt_boundary}\r\n");
+        alt_block.push_str("Content-Type: text/plain; charset=UTF-8\r\n");
+        alt_block.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+        alt_block.push_str(&plain_b64);
+        alt_block.push_str("\r\n");
+        let _ = write!(alt_block, "--{alt_boundary}\r\n");
+        alt_block.push_str("Content-Type: text/html; charset=UTF-8\r\n");
+        alt_block.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+        alt_block.push_str(&html_b64);
+        alt_block.push_str("\r\n");
+        let _ = write!(alt_block, "--{alt_boundary}--\r\n");
+        (
+            format!("multipart/alternative; boundary=\"{alt_boundary}\""),
+            alt_block,
+        )
+    } else {
+        (
+            "text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64"
+                .to_owned(),
+            format!("{plain_b64}\r\n"),
+        )
+    };
 
     if input.attachments.is_empty() {
-        let _ = write!(
-            raw,
-            "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
-        );
-        raw.push_str(&alt_block);
+        let _ = write!(raw, "Content-Type: {body_content_type}\r\n\r\n");
+        raw.push_str(&body_payload);
     } else {
         let mixed_boundary =
             format!("=_tuulik_mix_{}", Uuid::new_v4().simple());
@@ -699,11 +705,8 @@ pub fn build_compose_rfc5322(
             "Content-Type: multipart/mixed; boundary=\"{mixed_boundary}\"\r\n\r\n"
         );
         let _ = write!(raw, "--{mixed_boundary}\r\n");
-        let _ = write!(
-            raw,
-            "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
-        );
-        raw.push_str(&alt_block);
+        let _ = write!(raw, "Content-Type: {body_content_type}\r\n\r\n");
+        raw.push_str(&body_payload);
 
         for (idx, part) in input.attachments.iter().enumerate() {
             let clean_name = sanitize_attachment_filename(&part.filename, idx);

@@ -53,10 +53,11 @@ pub use generative::{
     DiscoveredModel, GenerativeSlot, LocalLlmBridge, ModelLatencyResult,
     ParsedBatchTriageItem, ParsedTriageJson, RawPromptResponse,
     StructuredPromptRequest, StructuredPromptResponse, detect_local_ai_tools,
-    detect_local_ai_tools_async, extract_batch_triage_json,
-    extract_structured_triage_json, launch_ai_cli_login,
-    launch_ai_cli_login_async, local_llm_bridge, register_local_llm_bridge,
-    sanitize_raw_generative_text,
+    detect_local_ai_tools_async, enforce_read_only_mcp_server,
+    extract_batch_triage_json, extract_structured_triage_json,
+    launch_ai_cli_login, launch_ai_cli_login_async, local_llm_bridge,
+    readonly_mcp_server, register_local_llm_bridge,
+    register_readonly_mcp_server, sanitize_raw_generative_text,
 };
 pub use http::{
     CancelToken, DEFAULT_AI_CONNECT_TIMEOUT, DEFAULT_AI_HTTP_TIMEOUT,

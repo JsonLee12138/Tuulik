@@ -934,6 +934,14 @@ export class TauriTransport implements TuulikTransport {
     );
   }
 
+  openApprovalWindow(): Promise<void> {
+    return this.invoker<void>(TUULIK_COMMANDS.openApprovalWindow);
+  }
+
+  closeApprovalWindow(): Promise<void> {
+    return this.invoker<void>(TUULIK_COMMANDS.closeApprovalWindow);
+  }
+
   listAuditLogs(input: ListAuditLogsInput = {}): Promise<ListAuditLogsResult> {
     return this.invoker<ListAuditLogsResult>(
       TUULIK_COMMANDS.listAuditLogs,
@@ -1141,9 +1149,26 @@ export class TauriTransport implements TuulikTransport {
   ): Promise<import("./types").ExecuteAssistantA2uiActionResponse> {
     return this.invoker(TUULIK_COMMANDS.executeAssistantA2uiAction, {
       req: {
+        ...(input.assistantMessageId
+          ? { assistantMessageId: input.assistantMessageId }
+          : undefined),
         surfaceId: input.surfaceId,
         actionName: input.actionName,
         context: input.context,
+        confirmedInUi: Boolean(input.confirmedInUi),
+      },
+    });
+  }
+
+  recordAssistantRepairLesson(
+    input: import("./types").RecordAssistantRepairLessonInput,
+  ): Promise<import("./types").RecordAssistantRepairLessonResponse> {
+    return this.invoker(TUULIK_COMMANDS.recordAssistantRepairLesson, {
+      req: {
+        kind: input.kind,
+        target: input.target,
+        errorCode: input.errorCode ?? null,
+        lesson: input.lesson,
       },
     });
   }

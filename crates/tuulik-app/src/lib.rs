@@ -36,51 +36,54 @@ use crate::commands::{
     AppState, ApprovalReviewWakePayload, apply_app_update,
     authenticate_acp_agent, cancel_app_update_download, cancel_assistant_run,
     cancel_batch_triage, cancel_laya_download, cancel_local_llm_download,
-    cancel_oauth_login, check_for_updates, consume_pending_approval_review,
-    consume_pending_notification_target, consume_pending_update_event,
-    copy_credential_secret, copy_external_url, copy_message_otp,
-    create_account, create_assistant_thread, create_category, delete_account,
-    delete_assistant_thread, delete_category, delete_compose_draft,
-    delete_credential, delete_laya_model, delete_local_llm, delete_rule,
-    detect_local_ai_tools, detect_mail_provider, download_app_update,
-    download_laya_model, download_local_llm, download_message_attachment,
-    execute_assistant_a2ui_action, execute_cleanup, get_acp_config,
-    get_ai_config, get_ai_routing_status, get_analysis_stats,
-    get_approval_policy, get_assistant_thread, get_autostart_status,
-    get_batch_triage_status, get_cli_install_status, get_daemon_status,
-    get_folder_counts, get_laya_runtime_status, get_local_llm_runtime_status,
-    get_message_detail, get_message_otp_display, get_message_translation,
-    get_notification_policy, get_os_notification_permission_status,
-    get_outbound_reply, get_privacy_settings, get_thread_messages,
-    get_update_settings, install_cli_command, install_mcp_integration,
-    launch_ai_cli_login, list_accounts, list_acp_models, list_ai_models,
-    list_assistant_threads, list_audit_logs, list_categories,
-    list_compose_drafts, list_credentials, list_digest_batch_messages,
-    list_distillation_runs, list_folder_sync_states, list_mcp_integrations,
-    list_messages, list_pending_approvals, list_rules, mark_message_read,
-    mark_message_triage, mark_not_spam, open_external_url,
+    cancel_oauth_login, check_for_updates, close_approval_window,
+    consume_pending_approval_review, consume_pending_notification_target,
+    consume_pending_update_event, copy_credential_secret, copy_external_url,
+    copy_message_otp, create_account, create_assistant_thread, create_category,
+    delete_account, delete_assistant_thread, delete_category,
+    delete_compose_draft, delete_credential, delete_laya_model,
+    delete_local_llm, delete_rule, detect_local_ai_tools, detect_mail_provider,
+    download_app_update, download_laya_model, download_local_llm,
+    download_message_attachment, execute_assistant_a2ui_action,
+    execute_cleanup, get_acp_config, get_ai_config, get_ai_routing_status,
+    get_analysis_stats, get_approval_policy, get_assistant_thread,
+    get_autostart_status, get_batch_triage_status, get_cli_install_status,
+    get_daemon_status, get_folder_counts, get_laya_runtime_status,
+    get_local_llm_runtime_status, get_message_detail, get_message_otp_display,
+    get_message_translation, get_notification_policy,
+    get_os_notification_permission_status, get_outbound_reply,
+    get_privacy_settings, get_thread_messages, get_update_settings,
+    install_cli_command, install_mcp_integration, launch_ai_cli_login,
+    list_accounts, list_acp_models, list_ai_models, list_assistant_threads,
+    list_audit_logs, list_categories, list_compose_drafts, list_credentials,
+    list_digest_batch_messages, list_distillation_runs,
+    list_folder_sync_states, list_mcp_integrations, list_messages,
+    list_pending_approvals, list_rules, mark_message_read, mark_message_triage,
+    mark_not_spam, open_approval_window, open_external_url,
     open_os_notification_settings, plan_cleanup, probe_acp_connection,
-    probe_ai_slot, reauthorize_account, record_message_behavior,
-    report_diagnostic_event, report_spam, request_os_notification_permission,
-    reset_message_cache, resolve_approval_batch, restore_messages,
-    revert_assistant_message, rollback_distillation_run, run_distillation,
-    save_acp_config, save_ai_config, save_approval_policy, save_compose_draft,
-    save_credential, save_notification_policy, save_privacy_settings,
-    save_update_settings, search_messages, send_acp_test_event,
-    send_assistant_message, send_mail, send_quick_reply, set_autostart_enabled,
-    set_message_starred, skip_update_version, start_oauth_login,
-    test_account_connection, translate_message, triage_all_messages,
-    trigger_account_sync, undo_audit_action, uninstall_cli_command,
-    uninstall_mcp_integration, unsubscribe_sender, update_account,
-    update_category, update_user_profile_prompt,
+    probe_ai_slot, reauthorize_account, record_assistant_repair_lesson,
+    record_message_behavior, report_diagnostic_event, report_spam,
+    request_os_notification_permission, reset_message_cache,
+    resolve_approval_batch, restore_messages, revert_assistant_message,
+    rollback_distillation_run, run_distillation, save_acp_config,
+    save_ai_config, save_approval_policy, save_compose_draft, save_credential,
+    save_notification_policy, save_privacy_settings, save_update_settings,
+    search_messages, send_acp_test_event, send_assistant_message, send_mail,
+    send_quick_reply, set_autostart_enabled, set_message_starred,
+    skip_update_version, start_oauth_login, test_account_connection,
+    translate_message, triage_all_messages, trigger_account_sync,
+    undo_audit_action, uninstall_cli_command, uninstall_mcp_integration,
+    unsubscribe_sender, update_account, update_category,
+    update_user_profile_prompt,
 };
 use crate::daemon_launcher::{DaemonLaunchConfig, DaemonLauncher};
 use crate::embedded_runtime::{EmbeddedDaemonBridge, EmbeddedDaemonError};
 use crate::ipc_client::{DaemonBridge, LiveDaemonBridge};
 use crate::lifecycle::{
-    CloseDecision, ExitDecision, MAIN_WINDOW_LABEL, OpenWindowAction, TRAY_ID,
+    APPROVAL_WINDOW_LABEL, APPROVAL_WINDOW_ROUTE, CloseDecision, ExitDecision,
+    MAIN_WINDOW_LABEL, OpenWindowAction, StartupWindowPlan, TRAY_ID,
     TRAY_MENU_CHECK_UPDATES, TRAY_MENU_OPEN_MAIN, TRAY_MENU_QUIT,
-    TRAY_MENU_STATUS, TRAY_MENU_SYNC_ALL,
+    TRAY_MENU_STATUS, TRAY_MENU_SYNC_ALL, startup_window_plan,
 };
 use crate::mail_protocol::{
     MAIL_PROTOCOL_SCHEME, handle_mail_protocol_request,
@@ -100,6 +103,7 @@ pub const EVENT_TOGGLE_COMMAND_PALETTE: &str =
 pub const EVENT_EXTERNAL_LINK_REQUESTED: &str =
     "tuulik://external-link-requested";
 pub const EVENT_ASSISTANT_STREAM: &str = "tuulik://assistant-stream";
+pub const EVENT_APPROVALS_RESOLVED: &str = "tuulik://approvals-resolved";
 
 /// Payload emitted when a user clicks an external link inside the main
 /// `WebView` or an embedded email `iframe`.
@@ -151,13 +155,20 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
                 .attach_runtime(app.handle().clone(), state.bridge.clone());
             setup_app_menu(app)?;
             setup_system_tray(app)?;
-            if !cfg!(test)
-                && let Err(err) = build_main_window(app.handle())
-            {
-                tracing::error!(
-                    error = %err,
-                    "failed to build initial main WebView window"
-                );
+            if !cfg!(test) {
+                match startup_window_plan(state.start_with_approval_window) {
+                    StartupWindowPlan::MainWindow => {
+                        if let Err(err) = build_main_window(app.handle()) {
+                            tracing::error!(
+                                error = %err,
+                                "failed to build initial main WebView window"
+                            );
+                        }
+                    }
+                    StartupWindowPlan::ApprovalWindowOnly => {
+                        activate_approval_window(app.handle(), None);
+                    }
+                }
             }
             if !cfg!(test) && !crate::notifications::os_notifications_disabled()
             {
@@ -191,8 +202,8 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             APP_MENU_CHECK_UPDATES => handle_open_update_dialog(app),
             _ => {}
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 if state.lifecycle.on_close_requested(window.label())
                     == CloseDecision::DestroyWebViewAndStayResident
@@ -206,6 +217,12 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
                     }
                 }
             }
+            WindowEvent::Focused(true)
+                if !cfg!(test) && window.label() == MAIN_WINDOW_LABEL =>
+            {
+                spawn_foreground_update_check(window.app_handle());
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_daemon_status,
@@ -301,6 +318,8 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             get_approval_policy,
             save_approval_policy,
             consume_pending_approval_review,
+            open_approval_window,
+            close_approval_window,
             get_cli_install_status,
             install_cli_command,
             uninstall_cli_command,
@@ -325,6 +344,7 @@ pub fn build_tauri_app(state: AppState) -> tauri::Builder<tauri::Wry> {
             send_assistant_message,
             cancel_assistant_run,
             execute_assistant_a2ui_action,
+            record_assistant_repair_lesson,
             get_privacy_settings,
             save_privacy_settings,
             get_message_otp_display,
@@ -379,7 +399,8 @@ pub fn run_with_args(
                 None
             };
             let state =
-                AppState::with_notification_sink(bridge, notification_sink);
+                AppState::with_notification_sink(bridge, notification_sink)
+                    .with_start_approval_window(confirm_cleanup);
             if let Some(payload) = pending {
                 state.set_pending_approval_review(payload);
             }
@@ -399,7 +420,8 @@ pub fn run_with_args(
                     let state = AppState::with_notification_sink(
                         Arc::new(bridge),
                         notification_sink,
-                    );
+                    )
+                    .with_start_approval_window(true);
                     state.set_pending_approval_review(
                         ApprovalReviewWakePayload {
                             trigger: ApprovalReviewTrigger::ManualWake,
@@ -702,6 +724,48 @@ fn handle_open_update_dialog(app: &tauri::AppHandle) {
     let _ = app.emit(crate::updater::EVENT_OPEN_UPDATE_DIALOG, ());
 }
 
+fn spawn_foreground_update_check(app: &tauri::AppHandle) {
+    if crate::updater::is_auto_check_disabled() {
+        return;
+    }
+
+    let app_handle = app.clone();
+    let _ = thread::Builder::new()
+        .name("tuulik-foreground-update-check".to_owned())
+        .spawn(move || {
+            let state = app_handle.state::<AppState>();
+            let Ok(settings) = state.bridge.get_update_settings() else {
+                return;
+            };
+            let now = crate::updater::current_unix_secs();
+            let Some(_guard) = state
+                .updater
+                .try_begin_foreground_auto_check(&settings, now)
+            else {
+                return;
+            };
+            match state.updater.check(&settings, None, "en") {
+                Ok(dto) => {
+                    let _ = state.bridge.save_update_settings(
+                        &crate::updater::touch_last_checked_request(
+                            crate::updater::current_unix_secs(),
+                        ),
+                    );
+                    if dto.update_available && !dto.skipped_by_user {
+                        let _ = app_handle
+                            .emit(crate::updater::EVENT_UPDATE_AVAILABLE, dto);
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        error = %err,
+                        "foreground background update check failed"
+                    );
+                }
+            }
+        });
+}
+
 fn spawn_startup_update_tasks(app: &tauri::AppHandle) {
     let _ = thread::Builder::new()
         .name("tuulik-win-cli-sync".to_owned())
@@ -727,33 +791,7 @@ fn spawn_startup_update_tasks(app: &tauri::AppHandle) {
             thread::sleep(Duration::from_secs(
                 crate::updater::STARTUP_UPDATE_CHECK_DELAY_SECS,
             ));
-            let state = app_handle.state::<AppState>();
-            let Ok(settings) = state.bridge.get_update_settings() else {
-                return;
-            };
-            let now = crate::updater::current_unix_secs();
-            if !crate::updater::should_auto_check(&settings, now) {
-                return;
-            }
-            match state.updater.check(&settings, None, "en") {
-                Ok(dto) => {
-                    let _ = state.bridge.save_update_settings(
-                        &crate::updater::touch_last_checked_request(
-                            crate::updater::current_unix_secs(),
-                        ),
-                    );
-                    if dto.update_available && !dto.skipped_by_user {
-                        let _ = app_handle
-                            .emit(crate::updater::EVENT_UPDATE_AVAILABLE, dto);
-                    }
-                }
-                Err(err) => {
-                    tracing::debug!(
-                        error = %err,
-                        "startup background update check failed"
-                    );
-                }
-            }
+            spawn_foreground_update_check(&app_handle);
         });
 }
 
@@ -787,15 +825,10 @@ fn spawn_daemon_event_forwarder(
                         let app_for_ui = app_handle.clone();
                         let evt_for_emit = evt.clone();
                         let _ = app_handle.run_on_main_thread(move || {
-                            if let Some(window) =
-                                open_or_recreate_main_window(&app_for_ui)
-                            {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                            crate::notifications::bring_app_to_foreground();
-                            let _ = app_for_ui
-                                .emit(EVENT_DAEMON_EVENT, &evt_for_emit);
+                            activate_approval_window(
+                                &app_for_ui,
+                                Some(&evt_for_emit),
+                            );
                         });
                         continue;
                     }
@@ -828,7 +861,7 @@ fn spawn_daemon_event_forwarder(
     });
 }
 
-fn refresh_tray_tooltip_async(app: &tauri::AppHandle) {
+pub(crate) fn refresh_tray_tooltip_async(app: &tauri::AppHandle) {
     TRAY_REFRESH_PENDING.store(true, Ordering::Release);
     if TRAY_REFRESH_IN_FLIGHT
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -934,6 +967,85 @@ pub fn is_allowed_main_webview_navigation(url: &url::Url) -> bool {
     }
 }
 
+fn attach_window_navigation_guards<'a>(
+    builder: tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>,
+    app: &'a tauri::AppHandle,
+) -> tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle> {
+    let app_for_new_window = app.clone();
+    let app_for_navigation = app.clone();
+    builder
+        .on_new_window(move |url, _features| {
+            if is_safe_external_link_url(&url) {
+                emit_external_link_requested(&app_for_new_window, &url);
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .on_navigation(move |url| match classify_main_webview_navigation(url) {
+            WebviewNavigationDecision::AllowInWebview => true,
+            WebviewNavigationDecision::PromptExternalLink => {
+                emit_external_link_requested(&app_for_navigation, url);
+                false
+            }
+            WebviewNavigationDecision::Block => false,
+        })
+}
+
+fn build_approval_window(
+    app: &tauri::AppHandle,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let builder = WebviewWindowBuilder::new(
+        app,
+        APPROVAL_WINDOW_LABEL,
+        WebviewUrl::App(std::path::PathBuf::from(APPROVAL_WINDOW_ROUTE)),
+    )
+    .title("Tuulik · 待审批")
+    .inner_size(540.0, 620.0)
+    .min_inner_size(460.0, 480.0)
+    .resizable(true)
+    .center();
+    attach_window_navigation_guards(builder, app).build()
+}
+
+pub(crate) fn open_or_recreate_approval_window(
+    app: &tauri::AppHandle,
+) -> Option<tauri::WebviewWindow> {
+    let state = app.state::<AppState>();
+    let existing = app.get_webview_window(APPROVAL_WINDOW_LABEL);
+    match state.lifecycle.on_open_approval_window(existing.is_some()) {
+        OpenWindowAction::FocusExisting => existing,
+        OpenWindowAction::RecreateWebView => match build_approval_window(app) {
+            Ok(window) => Some(window),
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "failed to build approval-review WebView window"
+                );
+                None
+            }
+        },
+    }
+}
+
+pub(crate) fn activate_approval_window(
+    app: &tauri::AppHandle,
+    daemon_event: Option<&DaemonEvent>,
+) {
+    crate::notifications::run_activation_sequence(
+        || open_or_recreate_approval_window(app),
+        crate::notifications::bring_app_to_foreground,
+        |window| {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        },
+        || {
+            if let Some(evt) = daemon_event {
+                let _ = app.emit(EVENT_DAEMON_EVENT, evt);
+            }
+        },
+    );
+}
+
 fn build_main_window(
     app: &tauri::AppHandle,
 ) -> tauri::Result<tauri::WebviewWindow> {
@@ -957,24 +1069,7 @@ fn build_main_window(
             |cfg| WebviewWindowBuilder::from_config(app, cfg),
         )?;
 
-    let app_for_new_window = app.clone();
-    let app_for_navigation = app.clone();
-    builder
-        .on_new_window(move |url, _features| {
-            if is_safe_external_link_url(&url) {
-                emit_external_link_requested(&app_for_new_window, &url);
-            }
-            tauri::webview::NewWindowResponse::Deny
-        })
-        .on_navigation(move |url| match classify_main_webview_navigation(url) {
-            WebviewNavigationDecision::AllowInWebview => true,
-            WebviewNavigationDecision::PromptExternalLink => {
-                emit_external_link_requested(&app_for_navigation, url);
-                false
-            }
-            WebviewNavigationDecision::Block => false,
-        })
-        .build()
+    attach_window_navigation_guards(builder, app).build()
 }
 
 pub(crate) fn open_or_recreate_main_window(

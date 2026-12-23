@@ -3,7 +3,8 @@
 
 pub mod backend;
 pub mod server;
-mod storage_ops;
+pub mod storage_ops;
+pub use storage_ops::AssistantDirectCleanupOutcome;
 pub mod types;
 
 pub use backend::{

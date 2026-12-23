@@ -50,7 +50,10 @@ pub const EVENT_UPDATE_PROGRESS: &str = "tuulik://update-progress";
 pub const EVENT_OPEN_UPDATE_DIALOG: &str = "tuulik://open-update-dialog";
 
 /// Delay after app startup before performing an automatic background check.
-pub const STARTUP_UPDATE_CHECK_DELAY_SECS: u64 = 8;
+pub const STARTUP_UPDATE_CHECK_DELAY_SECS: u64 = 2;
+
+/// Minimum cooldown between automatic foreground update checks (5 minutes).
+pub const FOREGROUND_UPDATE_CHECK_COOLDOWN_SECS: u64 = 300;
 
 /// Build Tuulik's [`AppIdentity`] descriptor for [`r_updater`].
 #[must_use]
@@ -102,6 +105,27 @@ pub fn should_auto_check(settings: &UpdateSettingsDto, now_secs: u64) -> bool {
         settings.last_checked_at_secs.unwrap_or(0),
         now_secs,
     )
+}
+
+/// Return `true` when a foreground-focus automatic check is eligible under the
+/// lightweight [`FOREGROUND_UPDATE_CHECK_COOLDOWN_SECS`] cooldown.
+#[must_use]
+pub fn should_auto_check_foreground(
+    settings: &UpdateSettingsDto,
+    disabled: bool,
+    last_attempt_secs: Option<u64>,
+    now_secs: u64,
+) -> bool {
+    if disabled || !settings.auto_check {
+        return false;
+    }
+    let last_seen = settings
+        .last_checked_at_secs
+        .unwrap_or(0)
+        .max(last_attempt_secs.unwrap_or(0));
+    last_seen == 0
+        || now_secs.saturating_sub(last_seen)
+            >= FOREGROUND_UPDATE_CHECK_COOLDOWN_SECS
 }
 
 /// Current Unix timestamp in seconds.
@@ -475,18 +499,30 @@ struct DownloadedUpdate {
     size: u64,
 }
 
+/// Guard resetting `check_in_flight` when an automatic foreground check exits.
+#[derive(Debug)]
+pub struct AutoCheckGuard<'a>(&'a AtomicBool);
+
+impl Drop for AutoCheckGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 #[derive(Debug, Default)]
 struct UpdateManagerInner {
     last_check: Option<UpdateCheckResult>,
     downloaded: Option<DownloadedUpdate>,
     pending_available: Option<AppUpdateCheckDto>,
     pending_open_dialog: bool,
+    last_auto_check_attempt_secs: Option<u64>,
 }
 
 /// Shared stateful coordinator for desktop update checks, downloads, and apply.
 #[derive(Debug)]
 pub struct AppUpdateManager {
     inner: Mutex<UpdateManagerInner>,
+    check_in_flight: Arc<AtomicBool>,
     download_in_flight: Arc<AtomicBool>,
     download_cancel: Arc<AtomicBool>,
 }
@@ -502,9 +538,55 @@ impl AppUpdateManager {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(UpdateManagerInner::default()),
+            check_in_flight: Arc::new(AtomicBool::new(false)),
             download_in_flight: Arc::new(AtomicBool::new(false)),
             download_cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Attempt to claim an automatic foreground update check slot using the
+    /// process-wide [`is_auto_check_disabled`] flag.
+    pub fn try_begin_foreground_auto_check(
+        &self,
+        settings: &UpdateSettingsDto,
+        now_secs: u64,
+    ) -> Option<AutoCheckGuard<'_>> {
+        self.try_begin_foreground_auto_check_with_disabled(
+            settings,
+            is_auto_check_disabled(),
+            now_secs,
+        )
+    }
+
+    /// Attempt to claim an automatic foreground update check slot with an
+    /// explicit `disabled` flag (testable without mutating environment vars).
+    pub fn try_begin_foreground_auto_check_with_disabled(
+        &self,
+        settings: &UpdateSettingsDto,
+        disabled: bool,
+        now_secs: u64,
+    ) -> Option<AutoCheckGuard<'_>> {
+        if self.download_in_flight.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut guard = self.inner.lock().ok()?;
+        if guard.downloaded.is_some() {
+            return None;
+        }
+        if !should_auto_check_foreground(
+            settings,
+            disabled,
+            guard.last_auto_check_attempt_secs,
+            now_secs,
+        ) {
+            return None;
+        }
+        if self.check_in_flight.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        guard.last_auto_check_attempt_secs = Some(now_secs);
+        drop(guard);
+        Some(AutoCheckGuard(&self.check_in_flight))
     }
 
     /// Perform a live update check, store the cached result, and return the
@@ -942,5 +1024,132 @@ mod tests {
         mgr.mark_version_skipped("1.3.0");
         let after_skip = mgr.consume_pending_wake();
         assert!(after_skip.available_update.is_none());
+    }
+
+    #[test]
+    fn tc_014_foreground_auto_check_throttles_and_prevents_overlap() {
+        let mgr = AppUpdateManager::new();
+        let enabled = UpdateSettingsDto {
+            auto_check: true,
+            include_beta: false,
+            skipped_version: None,
+            last_checked_at_secs: None,
+            client_id: "c1".to_owned(),
+        };
+
+        // Disabled or auto_check=false always skipped.
+        assert!(
+            mgr.try_begin_foreground_auto_check_with_disabled(
+                &enabled, true, 1_000
+            )
+            .is_none()
+        );
+        let off = UpdateSettingsDto {
+            auto_check: false,
+            ..enabled.clone()
+        };
+        assert!(
+            mgr.try_begin_foreground_auto_check_with_disabled(
+                &off, false, 1_000
+            )
+            .is_none()
+        );
+
+        // First foreground check runs immediately and blocks concurrent checks.
+        let g1 = mgr
+            .try_begin_foreground_auto_check_with_disabled(
+                &enabled, false, 1_000,
+            )
+            .expect("first foreground check allowed");
+        assert!(
+            mgr.try_begin_foreground_auto_check_with_disabled(
+                &enabled, false, 2_000
+            )
+            .is_none(),
+            "concurrent check must be blocked"
+        );
+        drop(g1);
+
+        // Within 300s cooldown: skipped.
+        assert!(
+            mgr.try_begin_foreground_auto_check_with_disabled(
+                &enabled,
+                false,
+                1_000 + FOREGROUND_UPDATE_CHECK_COOLDOWN_SECS - 1,
+            )
+            .is_none()
+        );
+
+        // At 300s cooldown boundary: allowed again.
+        let g2 = mgr
+            .try_begin_foreground_auto_check_with_disabled(
+                &enabled,
+                false,
+                1_000 + FOREGROUND_UPDATE_CHECK_COOLDOWN_SECS,
+            )
+            .expect("check allowed after cooldown");
+        drop(g2);
+
+        // When download is in-flight: skipped.
+        mgr.download_in_flight.store(true, Ordering::SeqCst);
+        assert!(
+            mgr.try_begin_foreground_auto_check_with_disabled(
+                &enabled, false, 5_000
+            )
+            .is_none()
+        );
+        mgr.download_in_flight.store(false, Ordering::SeqCst);
+
+        // When an update is already downloaded (readyToInstall): skipped.
+        if let Ok(mut guard) = mgr.inner.lock() {
+            guard.downloaded = Some(DownloadedUpdate {
+                version: "1.5.0".to_owned(),
+                path: PathBuf::from("/tmp/tuulik.zip"),
+                size: 10,
+            });
+        }
+        assert!(
+            mgr.try_begin_foreground_auto_check_with_disabled(
+                &enabled, false, 5_000
+            )
+            .is_none()
+        );
+    }
+
+    /// [TC-017] Failed foreground checks (no `last_checked_at_secs` update)
+    /// still respect the 300s cooldown before retrying.
+    #[test]
+    fn tc_017_failed_foreground_check_still_throttles_until_cooldown() {
+        let mgr = AppUpdateManager::new();
+        let enabled = UpdateSettingsDto {
+            auto_check: true,
+            include_beta: false,
+            skipped_version: None,
+            last_checked_at_secs: None,
+            client_id: "c1".to_owned(),
+        };
+
+        let guard = mgr
+            .try_begin_foreground_auto_check_with_disabled(
+                &enabled, false, 1_000,
+            )
+            .expect("initial foreground check allowed");
+        // Drop without updating `last_checked_at_secs` to simulate failure.
+        drop(guard);
+
+        assert!(
+            mgr.try_begin_foreground_auto_check_with_disabled(
+                &enabled, false, 1_060
+            )
+            .is_none(),
+            "failed foreground check must remain throttled at +60s"
+        );
+        assert!(
+            mgr.try_begin_foreground_auto_check_with_disabled(
+                &enabled, false, 1_300
+            )
+            .is_some(),
+            "foreground check should be allowed again at +300s"
+        );
     }
 }

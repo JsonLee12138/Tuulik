@@ -1,12 +1,60 @@
+import { useEffect } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
 import { BrowserMockTransport } from "@/services/transport";
 import { createTestQueryClient } from "@/test/render";
+import type { LexicalEmailContent, LexicalEmailEditorProps } from "./lexical-email-editor";
 import { ComposeMailDialog } from "./compose-mail-dialog";
 
+interface EditorMockState {
+  overrideContent: LexicalEmailContent | null;
+}
+
+const editorMockState = vi.hoisted((): EditorMockState => ({
+  overrideContent: null,
+}));
+
+vi.mock("./lexical-email-editor", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./lexical-email-editor")>();
+
+  function StubLexicalEmailEditor({ editorRef, onChange }: LexicalEmailEditorProps) {
+    useEffect(() => {
+      const content = editorMockState.overrideContent;
+
+      if (!content) {
+        return;
+      }
+
+      if (editorRef) {
+        editorRef.current = {
+          getContent: () => content,
+          focus: () => {},
+          insertText: () => {},
+          selectAll: () => {},
+        };
+      }
+
+      onChange?.(content);
+    }, [editorRef, onChange]);
+
+    return <div role="textbox" aria-label="在此输入邮件正文" />;
+  }
+
+  return {
+    ...actual,
+    LexicalEmailEditor: (props: LexicalEmailEditorProps) =>
+      editorMockState.overrideContent ? (
+        <StubLexicalEmailEditor {...props} />
+      ) : (
+        <actual.LexicalEmailEditor {...props} />
+      ),
+  };
+});
+
 afterEach(() => {
+  editorMockState.overrideContent = null;
   window.localStorage.clear();
 });
 
@@ -192,5 +240,46 @@ describe("ComposeMailDialog", () => {
     expect(
       await screen.findByRole("option", { name: /Shared <shared@gmail\.com> · Outlook/ }),
     ).toBeInTheDocument();
+  });
+
+  it("[TC-006] sends empty bodyHtml instead of unescaped interpolated HTML when editor html is empty", async () => {
+    editorMockState.overrideContent = {
+      html: "",
+      text: "<script> & <b>",
+    };
+
+    const user = userEvent.setup();
+    const transport = new BrowserMockTransport();
+    const accounts = await transport.listAccounts();
+    const sendMailSpy = vi.spyOn(transport, "sendMail");
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ComposeMailDialog
+          open
+          onOpenChange={vi.fn()}
+          accounts={accounts}
+          defaultAccountId={accounts[0]?.id}
+          initialPrefill={{
+            to: ["alice@example.com"],
+            subject: "Special chars",
+            bodyText: "<script> & <b>",
+          }}
+        />
+      </AppProviders>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "发送" }));
+    await waitFor(() => {
+      expect(sendMailSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const sentPayload = sendMailSpy.mock.calls[0]?.[0];
+    expect(sentPayload?.bodyText).toBe("<script> & <b>");
+    expect(sentPayload?.bodyHtml).toBe("");
   });
 });

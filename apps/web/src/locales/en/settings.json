@@ -81,7 +81,7 @@
       "checkingButton": "Checking...",
       "viewUpdateButton": "View Update v{{version}}",
       "autoCheckTitle": "Check for updates automatically",
-      "autoCheckDesc": "Quietly check for updates after launch and show a subtle status pill when available.",
+      "autoCheckDesc": "Automatically check on launch and when returning to the foreground (5 min cooldown), with a persistent update toast.",
       "includeBetaTitle": "Include Beta prerelease updates",
       "includeBetaDesc": "Try preview builds early; newer stable releases will automatically supersede beta builds.",
       "lastChecked": "Last checked: {{time}}",
@@ -802,6 +802,8 @@
       "undoErrorFallback": "Unable to undo this action right now. Please try again later.",
       "actors": {
         "user": "Desktop App",
+        "assistantConfirm": "AI Assistant Confirm",
+        "assistantRepair": "AI Assistant Repair",
         "mcpClient": "External Assistant",
         "scheduler": "Scheduled Check",
         "distiller": "Auto Rule Learning",
@@ -823,6 +825,8 @@
         "approvalRejected": "Rejected high-risk proposal",
         "highRiskUnsubscribe": "Executed unsubscribe request",
         "unsubscribeFailed": "Unsubscribe request failed",
+        "sendEmail": "Confirmed outbound email",
+        "sendEmailFailed": "Outbound email failed",
         "highRiskRuleChange": "Applied major rule change",
         "unsubscribe": "Unsubscribed from sender",
         "messageTriageMark": "Adjusted message triage",
@@ -842,6 +846,8 @@
         "mcpExpungeQueued": "Assistant permanent deletion queued for review",
         "mcpBulkDeleteQueued": "Assistant cross-category cleanup queued for review",
         "mcpUnsubscribeQueued": "Assistant unsubscribe queued for review",
+        "mcpSendEmailQueued": "Assistant send email queued for review",
+        "assistantRepairLesson": "Assistant repair lesson recorded",
         "mcpQueued": "Assistant high-risk action queued for review",
         "mcpRejected": "Assistant high-risk request blocked",
         "other": "Other activity"
@@ -1134,7 +1140,8 @@
         "delete_category": "Queue category deletion for human confirmation",
         "expunge_messages": "Queue permanent expunge for human confirmation",
         "bulk_cross_category_delete": "Queue cross-category delete for human confirmation",
-        "high_risk_unsubscribe": "Queue high-risk unsubscribe or outbound action for confirmation"
+        "high_risk_unsubscribe": "Queue high-risk unsubscribe or outbound action for confirmation",
+        "send_email": "Queue an outbound email for human confirmation and SMTP delivery"
       }
     }
   }

@@ -113,6 +113,11 @@ pub const MCP_TOOL_CATALOG: &[McpToolSpec] = &[
         tier: McpToolTier::L3HighRiskApproval,
         description: "Execute high-risk external unsubscribe or outbound action",
     },
+    McpToolSpec {
+        name: "send_email",
+        tier: McpToolTier::L3HighRiskApproval,
+        description: "Queue an outbound email for desktop confirmation and SMTP delivery",
+    },
 ];
 
 /// Default threshold review cooldown in seconds (`30 minutes`).

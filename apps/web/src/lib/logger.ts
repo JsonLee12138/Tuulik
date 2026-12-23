@@ -15,7 +15,8 @@ export interface A2uiValidationMeta {
  */
 export function extractA2uiValidationMeta(errorText: string): A2uiValidationMeta {
   const compMatch = /component\s+'([A-Za-z0-9_]+)'/i.exec(errorText);
-  const component = compMatch?.[1] ?? "unknown";
+  const disallowedMatch = /disallowed\s+component:\s*([A-Za-z0-9_]+)/i.exec(errorText);
+  const component = compMatch?.[1] ?? disallowedMatch?.[1] ?? "unknown";
 
   const pathMatches = Array.from(
     errorText.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_.]*(?:\.\d+)?)\s*:/g),
@@ -51,6 +52,14 @@ export function extractA2uiValidationMeta(errorText: string): A2uiValidationMeta
 
   if (/version/i.test(errorText)) {
     issueCodes.push("invalid_version");
+  }
+
+  if (/unrecognized\s+key/i.test(errorText)) {
+    issueCodes.push("unrecognized_keys");
+  }
+
+  if (/invalid\s+enum\s+value/i.test(errorText)) {
+    issueCodes.push("invalid_enum_value");
   }
 
   return {

@@ -14,7 +14,7 @@ You are connected to **Tuulik** (`tuulik mcp`) over MCP. Follow these boundaries
 - **L2 Reversible Writes & Classification (blocked under `--read-only`, audited)**:
   - `classify_messages`, `mark_rule`, `create_category`, `update_category`, `archive_messages`, `trash_messages`, `undo_audit_action`
 - **L3 High-Risk Operations (queued to `pending_batch_review`, never bypass safety gates)**:
-  - `expunge_messages`, `bulk_cross_category_delete`, `unsubscribe_sender`, `delete_category`
+  - `expunge_messages`, `bulk_cross_category_delete`, `unsubscribe_sender`, `send_email`, `delete_category`
 
 ## Workflow Rules
 

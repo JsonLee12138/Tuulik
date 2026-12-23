@@ -36,9 +36,10 @@ import type {
   TriggerAccountSyncResult,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
+import { isMessageNotFoundError } from "@/lib/error";
 import { formatUserFacingSyncError } from "@/lib/format";
 import { i18n } from "@/lib/i18n";
-import { isDataRecord, isString } from "@/lib/utils";
+import { isBoolean, isDataRecord, isNumber, isString } from "@/lib/utils";
 import { formatQuickReplyError } from "@/lib/quick-reply-copy";
 import { sanitizeCredentialError } from "./credentials";
 import { tuulikQueryKeys } from "./workbench";
@@ -95,6 +96,8 @@ export function useInfiniteMessages(filters: Omit<ListMessagesInput, "offset" | 
 
 export function useMessageDetail(messageId: string | null) {
   const transport = useTuulikTransport();
+  const queryClient = useQueryClient();
+  const defaultRetry = queryClient.getDefaultOptions().queries?.retry;
 
   return useQuery<MessageDetail, Error>({
     queryKey: tuulikQueryKeys.messageDetail(messageId ?? ""),
@@ -106,6 +109,21 @@ export function useMessageDetail(messageId: string | null) {
       return transport.getMessageDetail({ messageId });
     },
     enabled: Boolean(messageId),
+    retry: (failureCount, error) => {
+      if (isMessageNotFoundError(error)) {
+        return false;
+      }
+
+      if (isBoolean(defaultRetry)) {
+        return defaultRetry;
+      }
+
+      if (isNumber(defaultRetry)) {
+        return failureCount < defaultRetry;
+      }
+
+      return failureCount < 1;
+    },
     staleTime: 30_000,
   });
 }

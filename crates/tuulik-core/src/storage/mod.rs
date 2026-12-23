@@ -31,6 +31,7 @@ pub use self::accounts::{
 pub use self::analytics::AiWindowStats;
 pub use self::approvals::ApprovalRecord;
 pub(crate) use self::approvals::get_approval_policy_on_conn;
+pub(crate) use self::assistant::mark_assistant_surface_undone_by_token_tx;
 pub(crate) use self::categories::{
     apply_category_delete_tx, apply_category_update_tx,
     resolve_fallback_category_tx,

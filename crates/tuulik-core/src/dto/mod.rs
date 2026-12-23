@@ -40,16 +40,18 @@ pub use self::ai::{
     validate_http_or_https_endpoint, validate_loopback_http_endpoint,
 };
 pub use self::assistant::{
-    AssistantBlockDto, AssistantContextSnapshotDto, AssistantMessageDto,
-    AssistantMessageRole, AssistantStreamEventDto, AssistantStreamEventKind,
-    AssistantThreadDetailDto, AssistantThreadSummaryDto, AssistantToolStatus,
-    AssistantTurnStatus, CancelAssistantRunRequest,
-    CancelAssistantRunResponseDto, CreateAssistantThreadRequest,
-    DeleteAssistantThreadRequest, DeleteAssistantThreadResponseDto,
-    ExecuteAssistantA2uiActionRequest, ExecuteAssistantA2uiActionResponseDto,
-    GetAssistantThreadRequest, ListAssistantThreadsRequest,
-    RevertAssistantMessageRequest, RevertAssistantMessageResponseDto,
-    SendAssistantMessageRequest, SendAssistantMessageResponseDto,
+    A2uiSurfaceActionStateDto, AssistantBlockDto, AssistantContextSnapshotDto,
+    AssistantMessageDto, AssistantMessageRole, AssistantStreamEventDto,
+    AssistantStreamEventKind, AssistantThreadDetailDto,
+    AssistantThreadSummaryDto, AssistantToolStatus, AssistantTurnStatus,
+    CancelAssistantRunRequest, CancelAssistantRunResponseDto,
+    CreateAssistantThreadRequest, DeleteAssistantThreadRequest,
+    DeleteAssistantThreadResponseDto, ExecuteAssistantA2uiActionRequest,
+    ExecuteAssistantA2uiActionResponseDto, GetAssistantThreadRequest,
+    ListAssistantThreadsRequest, RecordAssistantRepairLessonRequest,
+    RecordAssistantRepairLessonResponseDto, RevertAssistantMessageRequest,
+    RevertAssistantMessageResponseDto, SendAssistantMessageRequest,
+    SendAssistantMessageResponseDto,
 };
 pub use self::compose::{
     ComposeAttachmentDto, ComposeDraftDto, DeleteComposeDraftRequest,
@@ -496,6 +498,8 @@ pub struct ApprovalProposalSummaryDto {
     pub source: ApprovalSource,
     pub created_at: String,
     pub scheduled_window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_preview: Option<serde_json::Value>,
 }
 
 /// Day-2 Credentials Contract: sanitized credential summary returned by

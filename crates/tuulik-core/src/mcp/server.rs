@@ -546,6 +546,20 @@ fn tool_input_schema(name: &str) -> Value {
             }),
             &["messageId"],
         ),
+        "send_email" => obj_schema(
+            &json!({
+                "accountId": { "type": "string" },
+                "to": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                "cc": { "type": "array", "items": { "type": "string" } },
+                "bcc": { "type": "array", "items": { "type": "string" } },
+                "subject": { "type": "string" },
+                "bodyText": { "type": "string" },
+                "bodyHtml": { "type": "string" },
+                "reason": { "type": "string" },
+                "urgentInteractive": { "type": "boolean" }
+            }),
+            &["to", "subject"],
+        ),
         _ => obj_schema(&json!({}), &[]),
     }
 }

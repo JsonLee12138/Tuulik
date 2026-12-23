@@ -973,7 +973,7 @@ fn default_fallback_target() -> NotificationTarget {
     }
 }
 
-fn run_activation_sequence<W, Ensure, Activate, Focus, Emit>(
+pub(crate) fn run_activation_sequence<W, Ensure, Activate, Focus, Emit>(
     ensure_window: Ensure,
     activate_app: Activate,
     focus_window: Focus,

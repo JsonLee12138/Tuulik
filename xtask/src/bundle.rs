@@ -501,12 +501,17 @@ fn release_bundle_cargo_env(
             channel.tauri_override_config_json().to_owned(),
         ),
         ("MACOSX_DEPLOYMENT_TARGET", DEPLOYMENT_TARGET.to_owned()),
-        // macOS 27 (`ld-27106.1`) with `MACOSX_DEPLOYMENT_TARGET=12.0` and
+        // macOS 27 (`ld-27106.1`+) with `MACOSX_DEPLOYMENT_TARGET=12.0` and
         // Cargo's implicit release `-C strip=debuginfo` emits 4-byte aligned
         // `LC_SYMTAB.stroff` on proc-macro dylibs that `dyld` rejects; disable
-        // cargo stripping here while `assemble_macos_bundle` still runs `strip -x`
-        // on the packaged binaries before codesigning.
+        // cargo stripping here and on `profile.release.build-override` (which
+        // does not inherit `CARGO_PROFILE_RELEASE_STRIP`), while
+        // `assemble_macos_bundle` still runs `strip -x` on packaged binaries.
         ("CARGO_PROFILE_RELEASE_STRIP", "none".to_owned()),
+        (
+            "CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP",
+            "none".to_owned(),
+        ),
     ];
     if let Some(triple) = target_triple {
         let (_, cmake_arch) = macos_target_arches(triple)?;
@@ -1360,6 +1365,10 @@ mod tests {
             );
             assert_eq!(get("MACOSX_DEPLOYMENT_TARGET"), Some("12.0"));
             assert_eq!(get("CARGO_PROFILE_RELEASE_STRIP"), Some("none"));
+            assert_eq!(
+                get("CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP"),
+                Some("none")
+            );
             assert_eq!(get("CMAKE_OSX_ARCHITECTURES"), None);
         }
 

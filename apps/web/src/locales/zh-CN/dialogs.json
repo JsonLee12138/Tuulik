@@ -384,7 +384,8 @@
       "highRiskUnsubscribe": "批量退订",
       "highRiskRuleChange": "高风险规则变更",
       "updateCategory": "修改 AI 分类",
-      "deleteCategory": "删除 AI 分类"
+      "deleteCategory": "删除 AI 分类",
+      "sendEmail": "发送邮件"
     },
     "sources": {
       "mcpClient": "外部智能助手",
@@ -510,7 +511,11 @@
     },
     "toasts": {
       "commandCopied": "已复制升级命令到剪贴板",
-      "skipped": "已跳过 v{{version}}，后续更高版本仍会提醒"
+      "skipped": "已跳过 v{{version}}，后续更高版本仍会提醒",
+      "availableTitle": "发现新版本 v{{version}}",
+      "availableDescription": "当前 v{{currentVersion}}，点击查看更新内容并升级。",
+      "readyDescription": "新版本安装包已校验就绪，点击重启并完成更新。",
+      "updateAction": "立即更新"
     },
     "errors": {
       "checkFailed": "检查更新失败，请检查网络连接后重试。",

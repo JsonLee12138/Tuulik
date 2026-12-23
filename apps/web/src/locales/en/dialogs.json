@@ -384,7 +384,8 @@
       "highRiskUnsubscribe": "Bulk unsubscribe",
       "highRiskRuleChange": "High-risk rule change",
       "updateCategory": "Update AI category",
-      "deleteCategory": "Delete AI category"
+      "deleteCategory": "Delete AI category",
+      "sendEmail": "Send email"
     },
     "sources": {
       "mcpClient": "External Assistant",
@@ -510,7 +511,11 @@
     },
     "toasts": {
       "commandCopied": "Upgrade command copied to clipboard",
-      "skipped": "Skipped v{{version}}; newer releases will still notify you"
+      "skipped": "Skipped v{{version}}; newer releases will still notify you",
+      "availableTitle": "Update v{{version}} available",
+      "availableDescription": "You're on v{{currentVersion}}. View release notes and upgrade now.",
+      "readyDescription": "Update package is verified and ready to install.",
+      "updateAction": "Update now"
     },
     "errors": {
       "checkFailed": "Failed to check for updates. Please check your connection and try again.",

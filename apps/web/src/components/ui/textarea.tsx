@@ -1,7 +1,22 @@
 import * as React from "react";
+import { createImeCompositionHandlers } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 
-function Textarea({ className, ...props }: React.ComponentProps<"textarea">) {
+function Textarea({
+  className,
+  onCompositionStart,
+  onCompositionEnd,
+  onKeyDown,
+  ...props
+}: React.ComponentProps<"textarea">) {
+  const isComposingRef = React.useRef(false);
+  const imeHandlers = createImeCompositionHandlers<HTMLTextAreaElement>({
+    isComposingRef,
+    onCompositionStart,
+    onCompositionEnd,
+    onKeyDown,
+  });
+
   return (
     <textarea
       data-slot="textarea"
@@ -10,6 +25,9 @@ function Textarea({ className, ...props }: React.ComponentProps<"textarea">) {
         className,
       )}
       {...props}
+      onCompositionStart={imeHandlers.onCompositionStart}
+      onCompositionEnd={imeHandlers.onCompositionEnd}
+      onKeyDown={imeHandlers.onKeyDown}
     />
   );
 }

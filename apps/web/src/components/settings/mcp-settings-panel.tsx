@@ -155,6 +155,8 @@ export function McpSettingsPanel() {
         return t("mcp.tools.items.bulk_cross_category_delete");
       case "high_risk_unsubscribe":
         return t("mcp.tools.items.high_risk_unsubscribe");
+      case "send_email":
+        return t("mcp.tools.items.send_email");
       default:
         return tool.description;
     }

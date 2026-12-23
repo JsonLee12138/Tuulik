@@ -188,18 +188,27 @@ pub(crate) fn check_core() -> Result<(), String> {
     )
 }
 
+fn build_machete_command(root: &Path, cargo: &str) -> Command {
+    let mut cmd = Command::new(cargo);
+    cmd.args(["machete"])
+        .current_dir(root)
+        .env_remove("CARGO_PKG_NAME")
+        .stdin(Stdio::null());
+    cmd
+}
+
 fn machete() -> Result<(), String> {
+    let root = workspace_root()?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let output = Command::new(&cargo)
-        .args(["machete"])
-        .stdin(Stdio::null())
-        .status()
-        .map_err(|err| {
-            format!(
-                "could not start `{cargo} machete`: {err} \
+    let output =
+        build_machete_command(&root, &cargo)
+            .status()
+            .map_err(|err| {
+                format!(
+                    "could not start `{cargo} machete`: {err} \
                  (install via `cargo install cargo-machete`)"
-            )
-        })?;
+                )
+            })?;
     if output.success() {
         Ok(())
     } else {
@@ -433,6 +442,20 @@ mod tests {
                 r#"{"bundle":{"resources":[".env"]}}"#
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn tc_009_machete_command_uses_workspace_root_and_clears_cargo_pkg_name() {
+        let root = workspace_root().expect("workspace root");
+        let cmd = build_machete_command(&root, "cargo");
+        assert_eq!(cmd.get_current_dir(), Some(root.as_path()));
+        let removed_pkg_name = cmd
+            .get_envs()
+            .any(|(k, v)| k == "CARGO_PKG_NAME" && v.is_none());
+        assert!(
+            removed_pkg_name,
+            "machete command must remove CARGO_PKG_NAME so cargo-machete scans the workspace root"
         );
     }
 

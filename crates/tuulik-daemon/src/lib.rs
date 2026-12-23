@@ -70,7 +70,7 @@ pub use crate::ipc::{
     IPC_PROTOCOL_VERSION, IPC_TOKEN_FILE_NAME, IpcAuthAck, IpcAuthHello,
     IpcClient, IpcDispatcher, IpcEndpoint, IpcError, IpcMcpCallRequest,
     IpcMcpToolOutcome, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES,
-    MAX_SOCKET_PATH_BYTES, OpenApprovalReviewResponseDto,
+    MAX_SOCKET_PATH_BYTES, OpenApprovalReviewResponseDto, SendMailExecutor,
     generate_and_write_ipc_token, read_bounded_line, read_ipc_token,
     write_bounded_line,
 };

@@ -55,7 +55,8 @@ pub fn translate_message_blocking(
     let html_source = service.get_message_html_source(&req.message_id)?;
     let original_html = html_source
         .as_ref()
-        .and_then(|s| s.body_html_sanitized.as_deref());
+        .and_then(|s| s.body_html_sanitized.as_deref())
+        .filter(|h| tuulik_core::html_has_visible_content(h));
     let original_text = detail.body_text.as_str();
     let source_hash = compute_translation_source_hash(
         &detail.subject,

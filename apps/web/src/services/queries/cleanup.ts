@@ -1,4 +1,10 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type {
   CleanupExecutionResult,
   ExecuteCleanupInput,
@@ -375,6 +381,22 @@ export function useExecuteCleanup() {
   });
 }
 
+export async function invalidateApprovalRelatedQueries(queryClient: QueryClient): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.pendingApprovals() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.rules() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiRoutingStatus() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.analysisStatsAll() }),
+    queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.auditLogsAll() }),
+    queryClient.invalidateQueries({ queryKey: ["thread-messages"] }),
+  ]);
+}
+
 export function useResolveApprovalBatch() {
   const transport = useTuulikTransport();
   const queryClient = useQueryClient();
@@ -394,17 +416,7 @@ export function useResolveApprovalBatch() {
       }
     },
     onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.pendingApprovals() }),
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.daemonStatus() }),
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.messages() }),
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.folderCountsAll() }),
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.accounts() }),
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.categories() }),
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.rules() }),
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.aiRoutingStatus() }),
-        queryClient.invalidateQueries({ queryKey: tuulikQueryKeys.analysisStatsAll() }),
-      ]);
+      await invalidateApprovalRelatedQueries(queryClient);
     },
   });
 }

@@ -1,3 +1,4 @@
+import { isImeComposingEvent } from "@/lib/ime";
 import { useEffect, useRef } from "react";
 import { shouldBlockGlobalShortcut } from "@/lib/keyboard-guard";
 import type { FolderFilterRole } from "@/services/transport";
@@ -33,7 +34,7 @@ export function useGmailShortcuts(options: UseGmailShortcutsOptions) {
         current.disabled ||
         current.targetMessageIds.length === 0 ||
         event.defaultPrevented ||
-        event.isComposing ||
+        isImeComposingEvent(event) ||
         event.metaKey ||
         event.ctrlKey ||
         event.altKey

@@ -68,21 +68,12 @@ of `{{\"i\": number, \"t\": string}}` with identical `i` values.\n\
 <untrusted_email_segments>\n{payload}\n</untrusted_email_segments>"
     );
 
-    let max_tokens = u32::try_from(
-        segments
-            .iter()
-            .map(|s| s.text.len().saturating_mul(2).saturating_add(32))
-            .sum::<usize>()
-            .clamp(256, 4096),
-    )
-    .unwrap_or(4096);
-
     let req = StructuredPromptRequest {
         system_instruction: build_translation_system_instruction(target_lang),
         from_email: String::new(),
         subject: format!("translate:{target_lang}"),
         body_preview: String::new(),
-        max_output_tokens: Some(max_tokens),
+        max_output_tokens: None,
         pre_rendered_user_prompt: Some(user_prompt),
     };
 
@@ -139,6 +130,10 @@ mod tests {
             assert!(
                 req.system_instruction
                     .contains("[{\"i\": <id>, \"t\": \"<translated>\"}]")
+            );
+            assert_eq!(
+                req.max_output_tokens, None,
+                "[TC-012] translation request must omit max_output_tokens cap"
             );
             Ok(RawPromptResponse {
                 raw_text:

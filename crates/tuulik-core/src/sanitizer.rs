@@ -312,6 +312,103 @@ fn find_matching_close_tag(
     None
 }
 
+/// Return `true` when `html` contains either visible non-whitespace text or a
+/// visible `<img>` tag outside comments and non-rendered containers.
+#[must_use]
+pub fn html_has_visible_content(html: &str) -> bool {
+    if !crate::triage::strip_html_to_plain_text(html).is_empty() {
+        return true;
+    }
+    has_visible_img_tag(html)
+}
+
+fn has_visible_img_tag(html: &str) -> bool {
+    const SKIP_CONTAINERS: [&str; 14] = [
+        "style", "script", "head", "title", "noscript", "svg", "math",
+        "iframe", "object", "embed", "template", "applet", "textarea",
+        "select",
+    ];
+
+    let bytes = html.as_bytes();
+    let mut i = 0_usize;
+
+    while let Some(rel_lt) = html.get(i..).and_then(|s| s.find('<')) {
+        let lt = i + rel_lt;
+        let rest = html.get(lt..).unwrap_or("");
+
+        if let Some(comment_body) = rest.strip_prefix("<!--") {
+            let Some(end_rel) = comment_body.find("-->") else {
+                return false;
+            };
+            i = lt + 4 + end_rel + 3;
+            continue;
+        }
+
+        let Some(tag_end) = find_html_tag_close(bytes, lt) else {
+            return false;
+        };
+        let raw_tag = html.get(lt..=tag_end).unwrap_or("");
+        let inner = html.get(lt + 1..tag_end).unwrap_or("").trim();
+        let after_tag = tag_end + 1;
+
+        if inner.starts_with('/') {
+            i = after_tag;
+            continue;
+        }
+
+        let tag_name = inner
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ':')
+            .collect::<String>()
+            .to_ascii_lowercase();
+
+        if SKIP_CONTAINERS.contains(&tag_name.as_str()) {
+            let Some(next_idx) =
+                find_closing_raw_tag_index(html, after_tag, &tag_name)
+            else {
+                return false;
+            };
+            i = next_idx;
+            continue;
+        }
+
+        if tag_name == "img"
+            && let Some(parsed) = parse_start_tag(raw_tag)
+            && find_attr(&parsed.attrs, "src")
+                .or_else(|| find_attr(&parsed.attrs, "data-tuulik-src"))
+                .is_some_and(|v| !v.trim().is_empty())
+        {
+            return true;
+        }
+        i = after_tag;
+    }
+    false
+}
+
+fn find_closing_raw_tag_index(
+    html: &str,
+    start: usize,
+    tag_name: &str,
+) -> Option<usize> {
+    let mut scan = start;
+    while let Some(rel_close) = html.get(scan..).and_then(|s| s.find("</")) {
+        let close_start = scan + rel_close;
+        let after_slash = html.get(close_start + 2..)?;
+        let name: String = after_slash
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ':')
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if name == tag_name {
+            let after_name = after_slash.get(name.len()..)?;
+            let gt_rel = after_name.find('>')?;
+            return Some(close_start + 2 + name.len() + gt_rel + 1);
+        }
+        scan = close_start + 2;
+    }
+    None
+}
+
 /// Render a plain-text email body safely as an HTML fragment with full HTML
 /// entity escaping and auto-linkified external URLs / email addresses.
 pub fn render_plaintext_as_html_fragment(

@@ -169,7 +169,7 @@ import type {
   UpdateUserProfilePromptResult,
   UserProfilePrompt,
 } from "./types";
-import { isNumber } from "@/lib/utils";
+import { isNumber, isString } from "@/lib/utils";
 
 export interface BrowserMockTransportOptions {
   delayMs?: number;
@@ -6892,21 +6892,69 @@ export class BrowserMockTransport implements TuulikTransport {
     input: import("./types").ExecuteAssistantA2uiActionInput,
   ): Promise<import("./types").ExecuteAssistantA2uiActionResponse> {
     if (
-      input.actionName === "expunge_messages" ||
-      input.actionName === "bulk_cross_category_delete" ||
-      input.actionName === "high_risk_unsubscribe"
+      !input.confirmedInUi &&
+      (input.actionName === "expunge_messages" ||
+        input.actionName === "bulk_cross_category_delete" ||
+        input.actionName === "high_risk_unsubscribe")
     ) {
       return {
         status: "queued_for_approval",
         message: "高危操作已加入审批队列，等待桌面确认",
         approvalId: `mock-appr-${Date.now()}`,
+        alreadyExecuted: false,
       };
+    }
+
+    const messageIds = Array.isArray(input.context.messageIds)
+      ? input.context.messageIds.length
+      : 0;
+
+    const subAction = isString(input.context.action) ? input.context.action.trim() : "";
+
+    let friendlyMessage = "操作已完成";
+
+    if (
+      input.actionName === "trash_messages" ||
+      (input.actionName === "bulk_cross_category_delete" && subAction === "trash")
+    ) {
+      friendlyMessage = messageIds > 0 ? `已将 ${messageIds} 封邮件移入回收站` : "已移入回收站";
+    } else if (
+      input.actionName === "expunge_messages" ||
+      (input.actionName === "bulk_cross_category_delete" && subAction === "expunge")
+    ) {
+      friendlyMessage = messageIds > 0 ? `已彻底删除 ${messageIds} 封邮件` : "已彻底删除邮件";
+    } else if (input.actionName === "archive_messages") {
+      friendlyMessage = messageIds > 0 ? `已归档 ${messageIds} 封邮件` : "已归档邮件";
+    } else if (input.actionName === "classify_messages") {
+      friendlyMessage = messageIds > 0 ? `已更新 ${messageIds} 封邮件分类` : "已更新邮件分类";
+    } else if (input.actionName === "mark_rule" || input.actionName === "rule_apply") {
+      friendlyMessage = "已应用分类规则";
+    } else if (input.actionName === "create_category") {
+      friendlyMessage = "已创建分类";
+    } else if (input.actionName === "update_category") {
+      friendlyMessage = "已更新分类";
+    } else if (input.actionName === "delete_category") {
+      friendlyMessage = "已删除分类";
+    } else if (input.actionName === "high_risk_unsubscribe") {
+      friendlyMessage = "已提交退订请求";
+    } else if (input.actionName === "send_email") {
+      friendlyMessage = "邮件已发送";
     }
 
     return {
       status: "executed",
-      message: `已执行 ${input.actionName}`,
+      message: friendlyMessage,
       undoToken: `mock-undo-${Date.now()}`,
+      alreadyExecuted: false,
+    };
+  }
+
+  async recordAssistantRepairLesson(
+    _input: import("./types").RecordAssistantRepairLessonInput,
+  ): Promise<import("./types").RecordAssistantRepairLessonResponse> {
+    return {
+      auditId: `mock-repair-${Date.now()}`,
+      stored: true,
     };
   }
 
@@ -6939,7 +6987,9 @@ export class BrowserMockTransport implements TuulikTransport {
     };
   }
 
-  async reportDiagnosticEvent(): Promise<import("./types").ReportDiagnosticEventResult> {
+  async reportDiagnosticEvent(
+    _input: import("./types").ReportDiagnosticEventInput,
+  ): Promise<import("./types").ReportDiagnosticEventResult> {
     return { accepted: true, droppedReason: null };
   }
 }

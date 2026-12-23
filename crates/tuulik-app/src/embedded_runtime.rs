@@ -496,6 +496,16 @@ impl DaemonBridge for EmbeddedDaemonBridge {
             .map_err(|err| err.to_string())
     }
 
+    fn record_assistant_repair_lesson(
+        &self,
+        req: &tuulik_core::RecordAssistantRepairLessonRequest,
+    ) -> Result<tuulik_core::RecordAssistantRepairLessonResponseDto, String>
+    {
+        self.dispatcher
+            .record_assistant_repair_lesson(req)
+            .map_err(|err| err.to_string())
+    }
+
     fn get_privacy_settings(
         &self,
     ) -> Result<tuulik_core::PrivacySettingsDto, String> {

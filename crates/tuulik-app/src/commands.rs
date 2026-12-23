@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tuulik_core::{
     AccountSummaryDto, AcpConfigDto, AiEngineConfigDto, AiRoutingStatusDto,
     AiSlotKind, AnalysisStatsDto, ApprovalDecisionDto, ApprovalPolicyDto,
@@ -110,6 +110,7 @@ pub struct AppState {
     pub notification_sink: Arc<GuiNotificationSink>,
     pub pending_approval_review: Arc<Mutex<Option<ApprovalReviewWakePayload>>>,
     pub updater: Arc<AppUpdateManager>,
+    pub start_with_approval_window: bool,
 }
 
 impl AppState {
@@ -154,7 +155,17 @@ impl AppState {
             notification_sink,
             pending_approval_review: Arc::new(Mutex::new(None)),
             updater: Arc::new(AppUpdateManager::new()),
+            start_with_approval_window: false,
         }
+    }
+
+    #[must_use]
+    pub fn with_start_approval_window(mut self, enabled: bool) -> Self {
+        self.start_with_approval_window = enabled;
+        if enabled {
+            self.lifecycle.mark_main_window_closed();
+        }
+        self
     }
 
     pub fn set_pending_approval_review(
@@ -1511,12 +1522,18 @@ pub async fn execute_cleanup(
 /// Matches frontend `invoke('resolve_approval_batch', { decisions })`.
 #[tauri::command]
 pub async fn resolve_approval_batch(
+    app: AppHandle,
     state: State<'_, AppState>,
     decisions: Vec<ApprovalDecisionDto>,
 ) -> Result<ResolveApprovalBatchResponseDto, String> {
     let req = ResolveApprovalBatchRequest { decisions };
     let bridge = state.bridge.clone();
-    run_blocking_ipc(bridge, move |b| b.resolve_approval_batch(&req)).await
+    let response =
+        run_blocking_ipc(bridge, move |b| b.resolve_approval_batch(&req))
+            .await?;
+    let _ = app.emit(crate::EVENT_APPROVALS_RESOLVED, &response);
+    crate::refresh_tray_tooltip_async(&app);
+    Ok(response)
 }
 
 /// Phase 4A Contract #9: `unsubscribe_sender`.
@@ -2067,6 +2084,30 @@ pub async fn consume_pending_approval_review(
     Ok(state.consume_pending_approval_review())
 }
 
+/// Open or focus the dedicated approval-review desktop window (`approval-review`).
+#[tauri::command]
+pub async fn open_approval_window(app: AppHandle) -> Result<(), String> {
+    let app_for_ui = app.clone();
+    app.run_on_main_thread(move || {
+        crate::activate_approval_window(&app_for_ui, None);
+    })
+    .map_err(|err| err.to_string())
+}
+
+/// Close and destroy the dedicated approval-review desktop window (`approval-review`).
+#[tauri::command]
+pub async fn close_approval_window(app: AppHandle) -> Result<(), String> {
+    let app_for_ui = app.clone();
+    app.run_on_main_thread(move || {
+        if let Some(window) = app_for_ui
+            .get_webview_window(crate::lifecycle::APPROVAL_WINDOW_LABEL)
+        {
+            let _ = window.destroy();
+        }
+    })
+    .map_err(|err| err.to_string())
+}
+
 /// Phase 4B Wave 1 (`JSO-392`): list `audit_logs` entries.
 #[tauri::command]
 pub async fn list_audit_logs(
@@ -2504,6 +2545,16 @@ pub async fn execute_assistant_a2ui_action(
 ) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, String> {
     let bridge = state.bridge.clone();
     run_blocking_ipc(bridge, move |b| b.execute_assistant_a2ui_action(&req))
+        .await
+}
+
+#[tauri::command]
+pub async fn record_assistant_repair_lesson(
+    state: State<'_, AppState>,
+    req: tuulik_core::RecordAssistantRepairLessonRequest,
+) -> Result<tuulik_core::RecordAssistantRepairLessonResponseDto, String> {
+    let bridge = state.bridge.clone();
+    run_blocking_ipc(bridge, move |b| b.record_assistant_repair_lesson(&req))
         .await
 }
 

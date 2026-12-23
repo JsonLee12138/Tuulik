@@ -35,6 +35,8 @@ pub enum DiagnosticEventCode {
     A2uiZodValidationFailed,
     #[serde(rename = "a2ui.validation_rejected")]
     A2uiValidationRejected,
+    #[serde(rename = "a2ui.action_execution_failed")]
+    A2uiActionExecutionFailed,
     #[serde(rename = "ui.react_error_boundary")]
     UiReactErrorBoundary,
     #[serde(rename = "ui.unhandled_rejection")]
@@ -54,6 +56,7 @@ impl DiagnosticEventCode {
         match self {
             Self::A2uiZodValidationFailed => "a2ui.zod_validation_failed",
             Self::A2uiValidationRejected => "a2ui.validation_rejected",
+            Self::A2uiActionExecutionFailed => "a2ui.action_execution_failed",
             Self::UiReactErrorBoundary => "ui.react_error_boundary",
             Self::UiUnhandledRejection => "ui.unhandled_rejection",
             Self::IpcDeserializationFailed => "ipc.deserialization_failed",

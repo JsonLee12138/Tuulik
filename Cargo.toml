@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.4.0"
+version = "1.4.1-beta.1"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-only"
@@ -68,6 +68,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # `cargo xtask lint` adds `-D warnings` so warnings fail the gate.
 [workspace.lints.rust]
 unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
 dead_code = "deny"
 unreachable_pub = "warn"
 unfulfilled_lint_expectations = "deny"
@@ -129,7 +130,7 @@ multiple_crate_versions = "allow"
 redundant_pub_crate = "allow"
 
 [profile.dev]
-debug = "limited"
+debug = "line-tables-only"
 opt-level = 0
 
 [profile.dev.package."*"]
@@ -139,3 +140,6 @@ opt-level = 1
 lto = "thin"
 codegen-units = 1
 overflow-checks = true
+
+[profile.release.build-override]
+opt-level = 0

@@ -1,5 +1,11 @@
 import type { ReactNode } from "react";
-import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+import {
+  HeadContent,
+  Outlet,
+  Scripts,
+  createRootRoute,
+  useRouterState,
+} from "@tanstack/react-router";
 import { AppProviders } from "@/components/providers";
 import { NotificationNavigationProvider } from "@/contexts/notification-navigation";
 import { GlobalApprovalDialogHost } from "@/components/workbench/approval-confirm-dialog";
@@ -33,18 +39,28 @@ function DaemonEventsBridge() {
 }
 
 function RootComponent() {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const isApprovalWindow = pathname === "/approval-review";
+
   return (
     <RootDocument>
       <AppProviders>
         <DaemonEventsBridge />
-        <NotificationNavigationProvider>
-          <Outlet />
-          <GlobalApprovalDialogHost />
-          <GlobalReauthorizeDialogHost />
-          <GlobalExternalLinkDialogHost />
-          <GlobalAppUpdateDialogHost />
-          <OnboardingTourController />
-        </NotificationNavigationProvider>
+        {isApprovalWindow ? (
+          <>
+            <Outlet />
+            <GlobalExternalLinkDialogHost />
+          </>
+        ) : (
+          <NotificationNavigationProvider>
+            <Outlet />
+            <GlobalApprovalDialogHost />
+            <GlobalReauthorizeDialogHost />
+            <GlobalExternalLinkDialogHost />
+            <GlobalAppUpdateDialogHost />
+            <OnboardingTourController />
+          </NotificationNavigationProvider>
+        )}
       </AppProviders>
     </RootDocument>
   );

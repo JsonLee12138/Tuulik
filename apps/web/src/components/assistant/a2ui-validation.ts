@@ -17,6 +17,9 @@ const ALLOWED_COMPONENTS = new Set<string>([
   "ChoicePicker",
   "TextField",
   "Tabs",
+  "DateTimeInput",
+  "Slider",
+  "Modal",
   "Badge",
   "StatusBadge",
   "EmailCard",
@@ -140,7 +143,7 @@ function normalizeUpdateComponents(
         continue;
       }
 
-      if (key === "child") {
+      if (key === "child" || key === "trigger" || key === "content") {
         if (isInlineComponentObj(val)) {
           const childRes = flattenNode(val, depth + 1);
 
@@ -148,9 +151,9 @@ function normalizeUpdateComponents(
             return childRes;
           }
 
-          node.child = childRes.id;
+          node[key] = childRes.id;
         } else {
-          node.child = val;
+          node[key] = val;
         }
 
         continue;
@@ -204,7 +207,7 @@ function normalizeUpdateComponents(
         continue;
       }
 
-      if (key === "tabItems" && Array.isArray(val)) {
+      if ((key === "tabItems" || key === "tabs") && Array.isArray(val)) {
         const nextItems: DataValue[] = [];
 
         for (const item of val) {
@@ -221,7 +224,7 @@ function normalizeUpdateComponents(
           }
         }
 
-        node.tabItems = nextItems;
+        node[key] = nextItems;
         continue;
       }
 
@@ -251,8 +254,12 @@ function normalizeUpdateComponents(
     idMap.get(rawRef.trim()) ?? normalizeRawComponentId(rawRef);
 
   for (const comp of flat) {
-    if (isString(comp.child)) {
-      comp.child = remapRef(comp.child);
+    for (const refKey of ["child", "trigger", "content"] as const) {
+      const refVal = comp[refKey];
+
+      if (isString(refVal)) {
+        comp[refKey] = remapRef(refVal);
+      }
     }
 
     if (Array.isArray(comp.children)) {
@@ -266,6 +273,16 @@ function normalizeUpdateComponents(
 
     if (Array.isArray(comp.tabItems)) {
       comp.tabItems = comp.tabItems.map((item) => {
+        if (isDataRecord(item) && isString(item.child)) {
+          return { ...item, child: remapRef(item.child) };
+        }
+
+        return item;
+      });
+    }
+
+    if (Array.isArray(comp.tabs)) {
+      comp.tabs = comp.tabs.map((item) => {
         if (isDataRecord(item) && isString(item.child)) {
           return { ...item, child: remapRef(item.child) };
         }

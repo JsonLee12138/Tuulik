@@ -273,6 +273,7 @@ pub enum ApprovalKind {
     HighRiskRuleChange,
     UpdateCategory,
     DeleteCategory,
+    SendEmail,
 }
 
 impl ApprovalKind {
@@ -284,6 +285,7 @@ impl ApprovalKind {
             Self::HighRiskRuleChange => "high_risk_rule_change",
             Self::UpdateCategory => "update_category",
             Self::DeleteCategory => "delete_category",
+            Self::SendEmail => "send_email",
         }
     }
 
@@ -295,6 +297,7 @@ impl ApprovalKind {
             "high_risk_rule_change" => Some(Self::HighRiskRuleChange),
             "update_category" => Some(Self::UpdateCategory),
             "delete_category" => Some(Self::DeleteCategory),
+            "send_email" => Some(Self::SendEmail),
             _ => None,
         }
     }

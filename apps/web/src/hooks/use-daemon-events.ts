@@ -6,6 +6,7 @@ import { toast } from "@/components/ui/toast";
 import { formatDaemonNotificationDescription, getProviderLabel } from "@/lib/format";
 import { getQuickReplyToastContent } from "@/lib/quick-reply-copy";
 import { i18n } from "@/lib/i18n";
+import { invalidateApprovalRelatedQueries } from "@/services/queries/cleanup";
 import { tuulikQueryKeys } from "@/services/queries/workbench";
 import {
   isTauriRuntime,
@@ -17,6 +18,7 @@ import {
 import { useTuulikTransport } from "@/services/transport/context";
 
 const DAEMON_EVENT_NAME = "tuulik://daemon-event";
+const APPROVALS_RESOLVED_EVENT_NAME = "tuulik://approvals-resolved";
 const ASSISTANT_STREAM_EVENT_NAME = "tuulik://assistant-stream";
 const DAEMON_EVENT_THROTTLE_MS = 250;
 
@@ -354,10 +356,13 @@ const EMPTY_PENDING: PendingInvalidations = {
   messages: false,
 };
 
+type ApprovalsResolvedListener = (eventName: string, handler: () => void) => Promise<UnlistenFn>;
+
 export interface UseDaemonEventsOptions {
   enabled?: boolean;
   throttleMs?: number;
   listenFn?: DaemonEventListener;
+  approvalsResolvedListenFn?: ApprovalsResolvedListener;
 }
 
 /**
@@ -381,6 +386,7 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
 
   const throttleMs = options.throttleMs ?? DAEMON_EVENT_THROTTLE_MS;
   const customListenFn = options.listenFn;
+  const customApprovalsResolvedListenFn = options.approvalsResolvedListenFn;
 
   const pendingRef = useRef<PendingInvalidations>({ ...EMPTY_PENDING });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -392,6 +398,7 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
 
     let disposed = false;
     let unlisten: UnlistenFn | null = null;
+    let unlistenApprovalsResolved: UnlistenFn | null = null;
 
     if (transport.getBatchTriageStatus) {
       void transport
@@ -808,6 +815,32 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
         // Non-Tauri or test contexts without event bus degrade silently.
       });
 
+    const approvalsResolvedListenFn: ApprovalsResolvedListener | null =
+      customApprovalsResolvedListenFn ??
+      (customListenFn === undefined && (transport.mode === "tauri" || isTauriRuntime())
+        ? (eventName, handler) => listen(eventName, () => handler())
+        : null);
+
+    if (approvalsResolvedListenFn) {
+      void approvalsResolvedListenFn(APPROVALS_RESOLVED_EVENT_NAME, () => {
+        if (disposed) {
+          return;
+        }
+
+        void invalidateApprovalRelatedQueries(queryClient);
+      })
+        .then((fn) => {
+          if (disposed) {
+            fn();
+          } else {
+            unlistenApprovalsResolved = fn;
+          }
+        })
+        .catch(() => {
+          // Non-Tauri or test contexts without event bus degrade silently.
+        });
+    }
+
     return () => {
       disposed = true;
 
@@ -821,8 +854,19 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): void {
       if (unlisten) {
         unlisten();
       }
+
+      if (unlistenApprovalsResolved) {
+        unlistenApprovalsResolved();
+      }
     };
-  }, [customListenFn, enabled, queryClient, throttleMs, transport]);
+  }, [
+    customApprovalsResolvedListenFn,
+    customListenFn,
+    enabled,
+    queryClient,
+    throttleMs,
+    transport,
+  ]);
 }
 
 function normalizeDaemonToastType(kind: string): "success" | "info" | "warning" | "error" {

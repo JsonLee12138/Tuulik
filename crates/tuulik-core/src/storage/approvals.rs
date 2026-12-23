@@ -60,6 +60,10 @@ impl Storage {
             source: proposal.source,
             created_at: proposal.created_at.clone(),
             scheduled_window: proposal.scheduled_window.clone(),
+            payload_preview: build_approval_payload_preview(
+                proposal.kind,
+                &proposal.payload_json,
+            ),
         })
     }
 
@@ -69,7 +73,7 @@ impl Storage {
     ) -> Result<Vec<ApprovalProposalSummaryDto>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, title, affected_count, source, created_at,
-                    scheduled_window
+                    scheduled_window, payload_json
              FROM approval_queue
              WHERE status = ?1
              ORDER BY created_at ASC, id ASC",
@@ -78,11 +82,13 @@ impl Storage {
             params![ApprovalStatus::PendingBatchReview.as_str()],
             |row| {
                 let kind_raw: String = row.get(1)?;
+                let kind = parse_db_enum(1, &kind_raw, ApprovalKind::from_db)?;
                 let affected_i64: i64 = row.get(3)?;
                 let source_raw: String = row.get(4)?;
+                let payload_json: String = row.get(7)?;
                 Ok(ApprovalProposalSummaryDto {
                     id: row.get(0)?,
-                    kind: parse_db_enum(1, &kind_raw, ApprovalKind::from_db)?,
+                    kind,
                     title: row.get(2)?,
                     affected_count: affected_i64.max(0) as u32,
                     source: parse_db_enum(
@@ -92,6 +98,10 @@ impl Storage {
                     )?,
                     created_at: row.get(5)?,
                     scheduled_window: row.get(6)?,
+                    payload_preview: build_approval_payload_preview(
+                        kind,
+                        &payload_json,
+                    ),
                 })
             },
         )?;
@@ -126,14 +136,13 @@ impl Storage {
                     let source_raw: String = row.get(4)?;
                     let status_raw: String = row.get(6)?;
                     let urgent_int: i64 = row.get(7)?;
+                    let kind =
+                        parse_db_enum(1, &kind_raw, ApprovalKind::from_db)?;
+                    let payload_json: String = row.get(5)?;
                     Ok(ApprovalRecord {
                         summary: ApprovalProposalSummaryDto {
                             id: row.get(0)?,
-                            kind: parse_db_enum(
-                                1,
-                                &kind_raw,
-                                ApprovalKind::from_db,
-                            )?,
+                            kind,
                             title: row.get(2)?,
                             affected_count: affected_i64.max(0) as u32,
                             source: parse_db_enum(
@@ -143,8 +152,12 @@ impl Storage {
                             )?,
                             created_at: row.get(8)?,
                             scheduled_window: row.get(9)?,
+                            payload_preview: build_approval_payload_preview(
+                                kind,
+                                &payload_json,
+                            ),
                         },
-                        payload_json: row.get(5)?,
+                        payload_json,
                         status: parse_db_enum(
                             6,
                             &status_raw,
@@ -598,4 +611,187 @@ pub(crate) fn expire_stale_approvals_tx(
     }
 
     Ok(expired_ids)
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+fn build_approval_payload_preview(
+    kind: ApprovalKind,
+    payload_json: &str,
+) -> Option<serde_json::Value> {
+    let raw: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+    let obj = raw.as_object()?;
+    let preview = match kind {
+        ApprovalKind::SendEmail => {
+            let body_src = obj
+                .get("bodyText")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    obj.get("bodyHtml").and_then(serde_json::Value::as_str)
+                })
+                .unwrap_or("");
+            serde_json::json!({
+                "kind": "send_email",
+                "accountId": obj.get("accountId").cloned().unwrap_or(serde_json::Value::Null),
+                "accountEmail": obj.get("accountEmail").cloned().unwrap_or(serde_json::Value::Null),
+                "to": obj.get("to").cloned().unwrap_or_else(|| serde_json::json!([])),
+                "cc": obj.get("cc").cloned().unwrap_or_else(|| serde_json::json!([])),
+                "bcc": obj.get("bcc").cloned().unwrap_or_else(|| serde_json::json!([])),
+                "subject": obj.get("subject").cloned().unwrap_or_else(|| serde_json::json!("")),
+                "bodyPreview": truncate_chars(body_src, 300),
+                "reason": obj.get("reason").cloned().unwrap_or(serde_json::Value::Null),
+            })
+        }
+        ApprovalKind::ExpungeMessages
+        | ApprovalKind::BulkCrossCategoryDelete => {
+            let ids: Vec<serde_json::Value> = obj
+                .get("messageIds")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| arr.iter().take(10).cloned().collect())
+                .unwrap_or_default();
+            let total_count = obj
+                .get("messageIds")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0_usize, Vec::len);
+            serde_json::json!({
+                "kind": kind.as_str(),
+                "action": obj.get("action").cloned().unwrap_or_else(|| serde_json::json!(kind.as_str())),
+                "messageIds": ids,
+                "totalCount": total_count,
+                "reason": obj.get("reason").cloned().unwrap_or(serde_json::Value::Null),
+            })
+        }
+        ApprovalKind::HighRiskUnsubscribe => serde_json::json!({
+            "kind": "high_risk_unsubscribe",
+            "messageId": obj.get("messageId").cloned().unwrap_or(serde_json::Value::Null),
+            "fromEmail": obj.get("fromEmail").cloned().unwrap_or(serde_json::Value::Null),
+            "reason": obj.get("reason").cloned().unwrap_or(serde_json::Value::Null),
+        }),
+        ApprovalKind::UpdateCategory | ApprovalKind::DeleteCategory => {
+            serde_json::json!({
+                "kind": kind.as_str(),
+                "categoryId": obj.get("categoryId").cloned().unwrap_or(serde_json::Value::Null),
+                "name": obj.get("name").cloned().unwrap_or(serde_json::Value::Null),
+                "fallbackCategoryId": obj.get("fallbackCategoryId").cloned().unwrap_or(serde_json::Value::Null),
+                "reason": obj.get("reason").cloned().unwrap_or(serde_json::Value::Null),
+            })
+        }
+        ApprovalKind::HighRiskRuleChange => return None,
+    };
+    Some(preview)
+}
+
+fn sanitize_repair_lesson_field(raw: &str, max_chars: usize) -> String {
+    let without_ctl: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let scrubbed =
+        crate::diagnostics::scrub_diagnostic_text(&without_ctl, max_chars);
+    truncate_chars(&scrubbed, max_chars)
+}
+
+impl Storage {
+    /// Persist a PII-scrubbed assistant A2UI repair lesson inside `audit_logs`.
+    pub fn record_assistant_repair_lesson(
+        &self,
+        req: &crate::RecordAssistantRepairLessonRequest,
+        now_secs: i64,
+    ) -> Result<crate::RecordAssistantRepairLessonResponseDto, CoreError> {
+        let kind = sanitize_repair_lesson_field(&req.kind, 48);
+        let target = sanitize_repair_lesson_field(&req.target, 80);
+        let lesson = sanitize_repair_lesson_field(&req.lesson, 240);
+        let error_code = req
+            .error_code
+            .as_deref()
+            .map(|c| sanitize_repair_lesson_field(c, 80))
+            .filter(|s| !s.is_empty());
+
+        if target.is_empty() || lesson.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "repair lesson `target` and `lesson` must not be empty"
+                    .to_owned(),
+            ));
+        }
+
+        let audit_id = format!("aud-{}", Uuid::new_v4());
+        let detail_json = serde_json::json!({
+            "kind": if kind.is_empty() { "a2ui_error" } else { &kind },
+            "target": target,
+            "errorCode": error_code,
+            "lesson": lesson,
+        })
+        .to_string();
+
+        self.conn.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+             ) VALUES (?1, 'user_assistant_repair', 'assistant.a2ui_repair_lesson', 1, 0, ?2, ?3)",
+            params![audit_id, detail_json, now_secs],
+        )?;
+
+        Ok(crate::RecordAssistantRepairLessonResponseDto {
+            audit_id,
+            stored: true,
+        })
+    }
+
+    /// Fetch the most recent deduplicated A2UI repair lessons for prompt
+    /// injection and monthly distillation.
+    pub fn list_recent_assistant_repair_lessons(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<String>, CoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT detail_json
+             FROM audit_logs
+             WHERE action = 'assistant.a2ui_repair_lesson'
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 25",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(limit.min(rows.len()));
+        for raw in rows {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            else {
+                continue;
+            };
+            let target = val
+                .get("target")
+                .and_then(serde_json::Value::as_str)
+                .map_or("", str::trim);
+            let lesson = val
+                .get("lesson")
+                .and_then(serde_json::Value::as_str)
+                .map_or("", str::trim);
+            if target.is_empty() || lesson.is_empty() {
+                continue;
+            }
+            let entry = format!("[{target}] {lesson}");
+            let dedup_key = entry.to_ascii_lowercase();
+            if seen.insert(dedup_key) {
+                out.push(entry);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
 }

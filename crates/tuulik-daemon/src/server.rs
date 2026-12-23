@@ -896,15 +896,17 @@ impl DaemonServer {
                 .map(|p| p.join("tuulik"))
                 .filter(|p| p.is_file())
                 .unwrap_or(exe);
-            tuulik_ai::AssistantMcpServer {
+            let mcp = tuulik_ai::AssistantMcpServer {
                 name: "tuulik".to_owned(),
                 command: bin.to_string_lossy().into_owned(),
-                args: vec!["mcp".to_owned()],
+                args: vec!["mcp".to_owned(), "--read-only".to_owned()],
                 env: vec![(
                     "TUULIK_DATA_DIR".to_owned(),
                     config.data_dir.to_string_lossy().into_owned(),
                 )],
-            }
+            };
+            tuulik_ai::register_readonly_mcp_server(&mcp);
+            mcp
         });
         let assistant_runtime = Arc::new(
             crate::assistant::AssistantRuntime::new(

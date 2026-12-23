@@ -33,6 +33,7 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { shouldBlockGlobalShortcut } from "@/lib/keyboard-guard";
+import { isImeComposingEvent } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 import { useAppUpdateStore } from "@/services/queries/app-update";
 import { useAiRoutingStatus, useDaemonStatus } from "@/services/queries/workbench";
@@ -144,7 +145,7 @@ export function SettingsPage({ activeTab, onTabChange, onReturnToInbox }: Settin
       if (
         event.key !== "Escape" ||
         event.defaultPrevented ||
-        event.isComposing ||
+        isImeComposingEvent(event) ||
         event.metaKey ||
         event.ctrlKey ||
         event.altKey ||

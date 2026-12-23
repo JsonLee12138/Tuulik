@@ -524,6 +524,7 @@ const APPROVAL_KIND_LABELS: Record<ApprovalProposalKind, string> = {
   highRiskRuleChange: "高影响规则变更",
   updateCategory: "更新 AI 分类",
   deleteCategory: "删除 AI 分类",
+  sendEmail: "发送邮件",
 };
 
 const APPROVAL_KIND_LABELS_MAP = new Map<string, string>(Object.entries(APPROVAL_KIND_LABELS));

@@ -992,6 +992,8 @@ export function TuulikWorkbench({ onNavigateToSettings }: TuulikWorkbenchProps =
     [visibleMessages, activeMessageId],
   );
 
+  const selectedWasInVisibleListRef = useRef<string | null>(null);
+
   const clearSelection = useCallback(() => {
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
@@ -1648,6 +1650,57 @@ export function TuulikWorkbench({ onNavigateToSettings }: TuulikWorkbenchProps =
       inlineSearchQuery.isPending ||
       inlineSearchQuery.isFetching);
 
+  useEffect(() => {
+    if (!selectedMessageId) {
+      selectedWasInVisibleListRef.current = null;
+
+      return;
+    }
+
+    if (visibleMessages.some((msg) => msg.id === selectedMessageId)) {
+      selectedWasInVisibleListRef.current = selectedMessageId;
+
+      return;
+    }
+
+    if (
+      selectedWasInVisibleListRef.current === selectedMessageId &&
+      !unreadOnly &&
+      !listLoading &&
+      !isInlineSearching
+    ) {
+      const removedId = selectedMessageId;
+      selectedWasInVisibleListRef.current = null;
+      queueMicrotask(() => {
+        setSelectedMessageId((prev) => (prev === removedId ? null : prev));
+
+        if (isMobile && visibleMessages.length === 0) {
+          setMobilePane("list");
+        }
+      });
+    }
+  }, [isInlineSearching, isMobile, listLoading, selectedMessageId, unreadOnly, visibleMessages]);
+
+  const handleMessageMissing = useCallback(
+    (missingId: string) => {
+      queryClient.removeQueries({
+        queryKey: tuulikQueryKeys.messageDetail(missingId),
+        exact: true,
+      });
+
+      if (selectedWasInVisibleListRef.current === missingId) {
+        selectedWasInVisibleListRef.current = null;
+      }
+
+      setSelectedMessageId((prev) => (prev === missingId ? null : prev));
+
+      if (isMobile && visibleMessages.every((msg) => msg.id === missingId)) {
+        setMobilePane("list");
+      }
+    },
+    [isMobile, queryClient, visibleMessages],
+  );
+
   const messageListPane = (
     <MessageListPane
       messages={visibleMessages}
@@ -1804,6 +1857,8 @@ export function TuulikWorkbench({ onNavigateToSettings }: TuulikWorkbenchProps =
                   messageId={activeMessageId}
                   categoriesById={categoriesById}
                   activeFolder={selectedFolder}
+                  hasMessages={visibleMessages.length > 0}
+                  onMessageMissing={handleMessageMissing}
                   onToggleRead={handleToggleMessageRead}
                   onToggleStar={(id, nextStarred) => {
                     void handleToggleStar([id], nextStarred);
@@ -1886,6 +1941,8 @@ export function TuulikWorkbench({ onNavigateToSettings }: TuulikWorkbenchProps =
                   messageId={activeMessageId}
                   categoriesById={categoriesById}
                   activeFolder={selectedFolder}
+                  hasMessages={visibleMessages.length > 0}
+                  onMessageMissing={handleMessageMissing}
                   onToggleRead={handleToggleMessageRead}
                   onToggleStar={(id, nextStarred) => {
                     void handleToggleStar([id], nextStarred);
@@ -1922,7 +1979,13 @@ export function TuulikWorkbench({ onNavigateToSettings }: TuulikWorkbenchProps =
         aiRoutingStatus={aiRoutingQuery.data}
         aiLoading={aiRoutingQuery.isLoading}
         aiError={aiRoutingQuery.error}
-        onOpenApprovals={requestOpenApprovalDialog}
+        onOpenApprovals={() => {
+          if (transport.openApprovalWindow) {
+            void transport.openApprovalWindow();
+          } else {
+            requestOpenApprovalDialog();
+          }
+        }}
         onOpenAiRouting={() => openSettingsAt("ai")}
       />
 

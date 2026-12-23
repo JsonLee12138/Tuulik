@@ -1739,3 +1739,127 @@ async fn ai_cli_discovers_models_and_probes_via_ai_dock() {
     assert_eq!(probe.model, "custom-fast");
     assert!(probe.available_models.contains(&"custom-fast".to_owned()));
 }
+
+/// [TC-013] End-to-end OpenAI-compatible `run_assistant_turn_async` using
+/// `AssistantTurnInput::new` omits `max_tokens` and `max_completion_tokens`.
+#[tokio::test]
+async fn tc_013_assistant_turn_openai_compat_omits_max_tokens_field() {
+    let captured_body: Arc<std::sync::Mutex<Option<String>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let captured_srv = Arc::clone(&captured_body);
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock");
+    let addr = listener.local_addr().expect("local_addr");
+
+    let srv = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut raw = Vec::new();
+        let mut buf = [0_u8; 4096];
+        let header_end = loop {
+            let Ok(n) = socket.read(&mut buf).await else {
+                return;
+            };
+            if n == 0 {
+                return;
+            }
+            let Some(chunk) = buf.get(..n) else {
+                return;
+            };
+            raw.extend_from_slice(chunk);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+        };
+        let head =
+            String::from_utf8_lossy(raw.get(..header_end).unwrap_or(&raw))
+                .into_owned();
+        let mut content_len = 0_usize;
+        for line in head.lines() {
+            if let Some((k, v)) = line.split_once(':')
+                && k.trim().eq_ignore_ascii_case("content-length")
+            {
+                content_len = v.trim().parse().unwrap_or(0);
+            }
+        }
+        while raw.len() < header_end + 4 + content_len {
+            let Ok(n) = socket.read(&mut buf).await else {
+                return;
+            };
+            if n == 0 {
+                break;
+            }
+            let Some(chunk) = buf.get(..n) else {
+                return;
+            };
+            raw.extend_from_slice(chunk);
+        }
+        let body =
+            String::from_utf8_lossy(raw.get(header_end + 4..).unwrap_or(b""))
+                .into_owned();
+        let is_stream = body.contains(r#""stream":true"#)
+            || body.contains(r#""stream": true"#);
+        *captured_srv.lock().expect("lock") = Some(body);
+
+        let resp = if is_stream {
+            let sse = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"assistant ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            )
+        } else {
+            let json_body = r#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"assistant ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
+                json_body.len()
+            )
+        };
+        let _ = socket.write_all(resp.as_bytes()).await;
+    });
+
+    let cfg = tuulik_ai::DirectApiConfig::new(
+        DirectApiProtocol::OpenAiCompatible,
+        format!("http://{addr}/v1"),
+        "gpt-test",
+        "sk-test-token",
+    )
+    .expect("direct api config");
+    let backend = tuulik_ai::AssistantBackendConfig::DirectApi(cfg);
+    let input = tuulik_ai::AssistantTurnInput::new(
+        "You are helpful.".to_owned(),
+        "Say hello".to_owned(),
+    );
+    let output = tuulik_ai::run_assistant_turn_async(
+        &backend,
+        input,
+        &CancelToken::new(),
+        |_ev| {},
+    )
+    .await
+    .expect("assistant turn succeeds");
+    srv.await.expect("mock server task");
+
+    assert!(
+        output.text.contains("assistant ok"),
+        "unexpected assistant reply: {}",
+        output.text
+    );
+    let raw_body = captured_body
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("captured HTTP request body");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&raw_body).expect("valid JSON request body");
+    assert!(
+        parsed.get("max_tokens").is_none(),
+        "request body must omit max_tokens: {raw_body}"
+    );
+    assert!(
+        parsed.get("max_completion_tokens").is_none(),
+        "request body must omit max_completion_tokens: {raw_body}"
+    );
+}

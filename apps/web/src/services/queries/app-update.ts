@@ -7,6 +7,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { toast } from "@/components/ui/toast";
 import { i18n } from "@/lib/i18n";
 import { isString } from "@/lib/utils";
 import {
@@ -65,6 +66,86 @@ const DEFAULT_SNAPSHOT: AppUpdateStoreSnapshot = {
 let currentSnapshot: AppUpdateStoreSnapshot = DEFAULT_SNAPSHOT;
 const storeListeners = new Set<() => void>();
 
+let activeUpdateToastId: string | null = null;
+let activeUpdateToastPhase: "available" | "readyToInstall" | null = null;
+let dismissedToastVersion: string | null = null;
+let closingToastProgrammatically = false;
+
+function closePersistentUpdateToast(): void {
+  if (!activeUpdateToastId) {
+    return;
+  }
+
+  const toastId = activeUpdateToastId;
+  activeUpdateToastId = null;
+  activeUpdateToastPhase = null;
+  closingToastProgrammatically = true;
+
+  try {
+    toast.close(toastId);
+  } finally {
+    closingToastProgrammatically = false;
+  }
+}
+
+function showPersistentUpdateToast(
+  info: AppUpdateCheckDto,
+  phase: "available" | "readyToInstall",
+): void {
+  if (
+    !info.updateAvailable ||
+    info.skippedByUser ||
+    currentSnapshot.dialogOpen ||
+    dismissedToastVersion === info.latestVersion
+  ) {
+    return;
+  }
+
+  const id = `app-update-available-${info.latestVersion}`;
+
+  if (activeUpdateToastId === id && activeUpdateToastPhase === phase) {
+    return;
+  }
+
+  if (activeUpdateToastId) {
+    closePersistentUpdateToast();
+  }
+
+  const description =
+    phase === "readyToInstall"
+      ? i18n.t("dialogs:appUpdate.toasts.readyDescription")
+      : i18n.t("dialogs:appUpdate.toasts.availableDescription", {
+          currentVersion: info.currentVersion,
+        });
+
+  activeUpdateToastId = id;
+  activeUpdateToastPhase = phase;
+  toast.add({
+    id,
+    type: "info",
+    timeout: 0,
+    title: i18n.t("dialogs:appUpdate.toasts.availableTitle", { version: info.latestVersion }),
+    description,
+    actionProps: {
+      children: i18n.t("dialogs:appUpdate.toasts.updateAction"),
+      onClick: () => {
+        closePersistentUpdateToast();
+        openAppUpdateDialog();
+      },
+    },
+    onClose: () => {
+      if (!closingToastProgrammatically) {
+        dismissedToastVersion = info.latestVersion;
+      }
+
+      if (activeUpdateToastId === id) {
+        activeUpdateToastId = null;
+        activeUpdateToastPhase = null;
+      }
+    },
+  });
+}
+
 function setStoreSnapshot(updater: (prev: AppUpdateStoreSnapshot) => AppUpdateStoreSnapshot): void {
   currentSnapshot = updater(currentSnapshot);
 
@@ -74,6 +155,8 @@ function setStoreSnapshot(updater: (prev: AppUpdateStoreSnapshot) => AppUpdateSt
 }
 
 export function resetAppUpdateStoreForTests(): void {
+  closePersistentUpdateToast();
+  dismissedToastVersion = null;
   currentSnapshot = DEFAULT_SNAPSHOT;
 
   for (const listener of Array.from(storeListeners)) {
@@ -98,6 +181,7 @@ export function useAppUpdateStore(): AppUpdateStoreSnapshot {
 }
 
 export function openAppUpdateDialog(): void {
+  closePersistentUpdateToast();
   setStoreSnapshot((prev) => ({
     ...prev,
     dialogOpen: true,
@@ -162,6 +246,8 @@ export function applyUpdateProgressEvent(event: AppUpdateProgressEventDto): void
 }
 
 export function applyAvailableUpdateEvent(dto: AppUpdateCheckDto): void {
+  let toastPhase: "available" | "readyToInstall" | null = null;
+
   setStoreSnapshot((prev) => {
     if (!dto.updateAvailable || dto.skippedByUser) {
       return prev;
@@ -175,12 +261,18 @@ export function applyAvailableUpdateEvent(dto: AppUpdateCheckDto): void {
       return { ...prev, availableUpdate: dto };
     }
 
+    toastPhase = "available";
+
     return {
       ...prev,
       availableUpdate: dto,
       uiState: { phase: "available", info: dto },
     };
   });
+
+  if (toastPhase) {
+    showPersistentUpdateToast(dto, toastPhase);
+  }
 }
 
 export async function checkForAppUpdatesAction(
@@ -261,6 +353,7 @@ export async function startAppUpdateDownloadAction(transport: TuulikTransport): 
     return;
   }
 
+  closePersistentUpdateToast();
   setStoreSnapshot((prev) => ({
     ...prev,
     uiState: {
@@ -396,6 +489,7 @@ export async function skipAvailableUpdateVersionAction(
   }
 
   const updated = await transport.skipUpdateVersion(version);
+  closePersistentUpdateToast();
   queryClient.setQueryData<UpdateSettingsDto>(tuulikQueryKeys.updateSettings(), updated);
   setStoreSnapshot((prev) => ({
     ...prev,
@@ -434,6 +528,12 @@ export function bindAppUpdateDesktopEvents(
               },
               dialogOpen: wake.openDialog ? true : prev.dialogOpen,
             }));
+
+            if (wake.openDialog) {
+              closePersistentUpdateToast();
+            } else {
+              showPersistentUpdateToast(wake.availableUpdate, "readyToInstall");
+            }
           } else {
             applyAvailableUpdateEvent(wake.availableUpdate);
 

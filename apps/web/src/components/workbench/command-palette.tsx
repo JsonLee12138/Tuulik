@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { isImeComposingEvent } from "@/lib/ime";
 import {
   BellRingIcon,
   ChartColumnIcon,
@@ -137,7 +138,7 @@ export function CommandPalette({
     if (!tauriMode) {
       const handleKeyDown = (event: KeyboardEvent) => {
         if (
-          event.isComposing ||
+          isImeComposingEvent(event) ||
           event.repeat ||
           event.defaultPrevented ||
           event.altKey ||

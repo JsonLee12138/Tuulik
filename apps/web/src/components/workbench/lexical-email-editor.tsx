@@ -10,6 +10,7 @@ import {
 } from "react";
 import { $generateHtmlFromNodes, $generateNodesFromDOM } from "@lexical/html";
 import { AutoLinkPlugin } from "@lexical/react/LexicalAutoLinkPlugin";
+import { isImeComposingEvent } from "@/lib/ime";
 import { CheckListPlugin } from "@lexical/react/LexicalCheckListPlugin";
 import { ClickableLinkPlugin } from "@lexical/react/LexicalClickableLinkPlugin";
 import { LexicalComposer } from "@lexical/react/LexicalComposer";
@@ -331,6 +332,10 @@ export const LexicalEmailEditor = memo(function LexicalEmailEditor({
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Enter" && isImeComposingEvent(event)) {
+      return;
+    }
+
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       onSubmitShortcutRef.current?.();

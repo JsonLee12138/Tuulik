@@ -81,7 +81,7 @@
       "checkingButton": "正在检查...",
       "viewUpdateButton": "查看更新 v{{version}}",
       "autoCheckTitle": "自动检查更新",
-      "autoCheckDesc": "启动后定期安静检测新版本，有可用更新时在底部状态条轻提示。",
+      "autoCheckDesc": "启动及切回前台时自动检测新版本（5 分钟节流），有可用更新时弹出持久化提示。",
       "includeBetaTitle": "接收 Beta 预览版更新",
       "includeBetaDesc": "提前体验新特性；当有更高版本的正式版发布时将自动升级至正式版。",
       "lastChecked": "上次检测：{{time}}",
@@ -802,6 +802,8 @@
       "undoErrorFallback": "该操作暂时无法撤销，请稍后重试。",
       "actors": {
         "user": "桌面操作",
+        "assistantConfirm": "AI 小助手确认",
+        "assistantRepair": "AI 小助手修复",
         "mcpClient": "外部智能助手",
         "scheduler": "定时调度",
         "distiller": "自动规则整理",
@@ -823,6 +825,8 @@
         "approvalRejected": "驳回高危提案",
         "highRiskUnsubscribe": "执行高风险退订",
         "unsubscribeFailed": "高风险退订未能完成",
+        "sendEmail": "确认发送邮件",
+        "sendEmailFailed": "发送邮件未能完成",
         "highRiskRuleChange": "应用高影响规则变更",
         "unsubscribe": "退订发件人邮件",
         "messageTriageMark": "调整邮件分类与提醒",
@@ -842,6 +846,8 @@
         "mcpExpungeQueued": "助手永久删除已转入待审",
         "mcpBulkDeleteQueued": "助手跨分类清理已转入待审",
         "mcpUnsubscribeQueued": "助手退订请求已转入待审",
+        "mcpSendEmailQueued": "助手发信请求已转入待审",
+        "assistantRepairLesson": "AI 助手纠错经验记录",
         "mcpQueued": "助手高危操作已转入待审",
         "mcpRejected": "助手高危请求已被拒绝",
         "other": "系统安全操作"
@@ -1134,7 +1140,8 @@
         "delete_category": "提交删除分类的审批提案",
         "expunge_messages": "提交永久删除邮件的审批提案",
         "bulk_cross_category_delete": "提交跨分类批量删除的审批提案",
-        "high_risk_unsubscribe": "提交高风险外部退订或外发操作审批提案"
+        "high_risk_unsubscribe": "提交高风险外部退订或外发操作审批提案",
+        "send_email": "提交发送邮件的审批提案（确认后发送）"
       }
     }
   }

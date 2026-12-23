@@ -125,60 +125,8 @@ async fn send_mail_async(
     .await?;
 
     let now_secs = crate::sync_runner::unix_now_secs();
-    let uid_uuid = uuid::Uuid::new_v4();
-    let local_sent_id = format!("local-sent-{uid_uuid}");
-    let uid_bytes = uid_uuid.as_bytes();
-    let uid_raw = uid_bytes
-        .first_chunk::<4>()
-        .copied()
-        .map_or(1_u32, u32::from_le_bytes);
-    let local_uid = -i64::from((uid_raw & 0x7fff_ffff) | 1);
-    let local_thread_id = format!(
-        "thr-{}",
-        built
-            .rfc_message_id
-            .trim_matches(|c| c == '<' || c == '>')
-            .chars()
-            .take(48)
-            .collect::<String>()
-    );
-    let snippet: String = req.body_text.chars().take(120).collect();
-    let local_record = tuulik_core::NewMessageRecord {
-        id: local_sent_id,
-        account_id: account.id.clone(),
-        remote_uid: local_uid,
-        thread_id: local_thread_id,
-        rfc_message_id: Some(built.rfc_message_id.clone()),
-        reply_to_email: None,
-        in_reply_to: None,
-        references_header: None,
-        from_name: Some(account.display_name.clone()),
-        from_email: account.email.clone(),
-        from_domain: account
-            .email
-            .split_once('@')
-            .map_or_else(String::new, |(_, d)| d.to_ascii_lowercase()),
-        to_emails: req.to.clone(),
-        cc_emails: req.cc.clone(),
-        subject: req.subject.clone(),
-        snippet,
-        body_text: req.body_text.clone(),
-        body_html: (!req.body_html.trim().is_empty())
-            .then(|| req.body_html.clone()),
-        attachments: Vec::new(),
-        list_id: None,
-        list_unsubscribe: None,
-        list_unsub_post: None,
-        folder_role: Some(tuulik_core::FolderRole::Sent),
-        remote_msg_id: None,
-        body_truncated: false,
-        category_id: "work".to_owned(),
-        urgency: tuulik_core::Urgency::Silent,
-        triage_source: tuulik_core::TriageSource::Fallback,
-        is_read: true,
-        is_starred: false,
-        received_at: now_secs,
-    };
+    let local_record =
+        build_local_sent_record(&account, req, &built.rfc_message_id, now_secs);
     let _ = service.record_local_sent_mail(&local_record);
 
     let deleted_draft_id = if let Some(raw_draft_id) = req
@@ -496,6 +444,67 @@ fn cache_attachment_bytes(
     Some(payload_path.to_string_lossy().into_owned())
 }
 
+fn build_local_sent_record(
+    account: &tuulik_core::AccountSyncRecord,
+    req: &SendMailRequest,
+    rfc_message_id: &str,
+    now_secs: i64,
+) -> tuulik_core::NewMessageRecord {
+    let uid_uuid = uuid::Uuid::new_v4();
+    let local_sent_id = format!("local-sent-{uid_uuid}");
+    let uid_bytes = uid_uuid.as_bytes();
+    let uid_raw = uid_bytes
+        .first_chunk::<4>()
+        .copied()
+        .map_or(1_u32, u32::from_le_bytes);
+    let local_uid = -i64::from((uid_raw & 0x7fff_ffff) | 1);
+    let local_thread_id = format!(
+        "thr-{}",
+        rfc_message_id
+            .trim_matches(|c| c == '<' || c == '>')
+            .chars()
+            .take(48)
+            .collect::<String>()
+    );
+    let snippet: String = req.body_text.chars().take(120).collect();
+    tuulik_core::NewMessageRecord {
+        id: local_sent_id,
+        account_id: account.id.clone(),
+        remote_uid: local_uid,
+        thread_id: local_thread_id,
+        rfc_message_id: Some(rfc_message_id.to_owned()),
+        reply_to_email: None,
+        in_reply_to: None,
+        references_header: None,
+        from_name: Some(account.display_name.clone()),
+        from_email: account.email.clone(),
+        from_domain: account
+            .email
+            .split_once('@')
+            .map_or_else(String::new, |(_, d)| d.to_ascii_lowercase()),
+        to_emails: req.to.clone(),
+        cc_emails: req.cc.clone(),
+        subject: req.subject.clone(),
+        snippet,
+        body_text: req.body_text.clone(),
+        body_html: tuulik_core::html_has_visible_content(&req.body_html)
+            .then(|| req.body_html.clone()),
+        attachments: Vec::new(),
+        list_id: None,
+        list_unsubscribe: None,
+        list_unsub_post: None,
+        folder_role: Some(tuulik_core::FolderRole::Sent),
+        remote_msg_id: None,
+        body_truncated: false,
+        category_id: "work".to_owned(),
+        urgency: tuulik_core::Urgency::Silent,
+        triage_source: tuulik_core::TriageSource::Fallback,
+        is_read: true,
+        is_starred: false,
+        received_at: now_secs,
+    }
+}
+
 fn sanitize_cache_segment(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -511,5 +520,70 @@ fn sanitize_cache_segment(raw: &str) -> String {
         "item".to_owned()
     } else {
         cleaned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_local_sent_record;
+
+    #[test]
+    fn tc_006_local_sent_record_omits_shell_only_html() {
+        let storage = tuulik_core::Storage::open_in_memory().expect("db");
+        let service = tuulik_core::TuulikService::new(
+            storage,
+            tuulik_core::PlatformAdapters::headless_default(),
+            tuulik_core::BatchedApprovalPolicy::default(),
+            tuulik_core::ServiceRuntimeInfo::default(),
+        );
+        service
+            .add_account(&tuulik_core::NewAccount {
+                id: "acc-sent".to_owned(),
+                email: "me@example.com".to_owned(),
+                display_name: "Me".to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: tuulik_core::AuthMode::AppPassword,
+                credential_ref: "tuulik.mail:acc-sent".to_owned(),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: tuulik_core::SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_796_400_000,
+            })
+            .expect("add account");
+        let account = service
+            .list_account_sync_records(Some("acc-sent"))
+            .expect("list")
+            .pop()
+            .expect("account");
+        let req = tuulik_core::SendMailRequest {
+            account_id: "acc-sent".to_owned(),
+            to: vec!["alice@example.com".to_owned()],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Local Sent Shell HTML".to_owned(),
+            body_text: "纯文本已发送正文".to_owned(),
+            body_html: "<p></p>".to_owned(),
+            draft_id: None,
+            attachments: Vec::new(),
+        };
+        let record = build_local_sent_record(
+            &account,
+            &req,
+            "<sent@example.com>",
+            1_796_400_001,
+        );
+        assert!(record.body_html.is_none());
+
+        service
+            .record_local_sent_mail(&record)
+            .expect("record local sent");
+        let rendered = service
+            .render_message_html_with_options(&record.id, false, false)
+            .expect("render local sent");
+        assert!(rendered.is_plaintext);
+        assert!(rendered.html.contains("纯文本已发送正文"));
     }
 }

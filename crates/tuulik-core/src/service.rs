@@ -344,11 +344,17 @@ impl TuulikService {
         &self,
         req: &UpdateCategoryRequest,
     ) -> Result<CategorySummaryDto, CoreError> {
-        self.lock_storage()?.update_category_direct(
-            req,
-            "gui_user",
-            unix_now_secs(),
-        )
+        self.update_category_with_actor(req, "gui_user")
+    }
+
+    /// Update an existing category with an explicit audit actor.
+    pub fn update_category_with_actor(
+        &self,
+        req: &UpdateCategoryRequest,
+        actor: &str,
+    ) -> Result<CategorySummaryDto, CoreError> {
+        self.lock_storage()?
+            .update_category_direct(req, actor, unix_now_secs())
     }
 
     /// Delete an existing category and reassign its messages to a fallback
@@ -357,11 +363,17 @@ impl TuulikService {
         &self,
         req: &DeleteCategoryRequest,
     ) -> Result<DeleteCategoryResponseDto, CoreError> {
-        self.lock_storage()?.delete_category_direct(
-            req,
-            "gui_user",
-            unix_now_secs(),
-        )
+        self.delete_category_with_actor(req, "gui_user")
+    }
+
+    /// Delete an existing category with an explicit audit actor.
+    pub fn delete_category_with_actor(
+        &self,
+        req: &DeleteCategoryRequest,
+        actor: &str,
+    ) -> Result<DeleteCategoryResponseDto, CoreError> {
+        self.lock_storage()?
+            .delete_category_direct(req, actor, unix_now_secs())
     }
 
     /// Day-1 Contract #4: `list_pending_approvals`.
@@ -1033,6 +1045,52 @@ impl TuulikService {
         })
     }
 
+    /// Look up persisted action state for an embedded A2UI v1.0 surface.
+    pub fn get_assistant_surface_action_state(
+        &self,
+        assistant_message_id: Option<&str>,
+        surface_id: &str,
+    ) -> Result<Option<crate::dto::A2uiSurfaceActionStateDto>, CoreError> {
+        self.lock_storage()?.get_assistant_surface_action_state(
+            assistant_message_id,
+            surface_id,
+        )
+    }
+
+    /// Persist execution state for an embedded A2UI v1.0 surface inside
+    /// `assistant_messages.blocks_json`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors A2uiSurfaceActionStateDto explicit fields for facade writeback"
+    )]
+    pub fn record_assistant_surface_action_state(
+        &self,
+        assistant_message_id: Option<&str>,
+        surface_id: &str,
+        action_name: &str,
+        status: &str,
+        message: &str,
+        undo_token: Option<String>,
+        approval_id: Option<String>,
+    ) -> Result<bool, CoreError> {
+        let now = unix_now_secs();
+        let state = crate::dto::A2uiSurfaceActionStateDto {
+            action_name: action_name.to_owned(),
+            status: status.to_owned(),
+            message: message.to_owned(),
+            undo_token,
+            approval_id,
+            undone: false,
+            executed_at: now,
+        };
+        self.lock_storage()?.record_assistant_surface_action_state(
+            assistant_message_id,
+            surface_id,
+            &state,
+            now,
+        )
+    }
+
     /// Return OTP display payload honoring `mask_otp_in_display`.
     ///
     /// When `mask_otp_in_display == true`, never returns plaintext `code`.
@@ -1159,7 +1217,12 @@ impl TuulikService {
             .as_deref()
         {
             Some(html) if !html.trim().is_empty() => {
-                (sanitize_email_html(html, allow_remote_images), false)
+                let sanitized = sanitize_email_html(html, allow_remote_images);
+                if crate::html_has_visible_content(&sanitized.html) {
+                    (sanitized, false)
+                } else {
+                    (render_plaintext_as_html_fragment(&stored.body_text), true)
+                }
             }
             _ => (render_plaintext_as_html_fragment(&stored.body_text), true),
         };
@@ -3119,6 +3182,144 @@ impl TuulikService {
         )
     }
 
+    /// Inspect whether `proposal_id` is an MCP `send_email` item that must run
+    /// under `IpcDispatcher`'s per-proposal in-flight guard.
+    pub fn is_mcp_send_email_proposal(
+        &self,
+        proposal_id: &str,
+    ) -> Result<bool, CoreError> {
+        self.lock_storage()?.is_mcp_send_email_proposal(proposal_id)
+    }
+
+    /// Prepare an MCP `send_email` decision inside a short `Storage` lock prior
+    /// to executing external SMTP delivery lock-free.
+    pub fn prepare_mcp_send_email_execution(
+        &self,
+        decision: &ApprovalDecisionDto,
+    ) -> Result<crate::McpSendEmailPrepareOutcome, CoreError> {
+        self.lock_storage()?
+            .prepare_mcp_send_email_execution(decision, unix_now_secs())
+    }
+
+    /// Finalize an MCP `send_email` decision atomically after external SMTP
+    /// delivery completes.
+    pub fn finalize_mcp_send_email_execution(
+        &self,
+        prepared: &crate::PreparedMcpSendEmail,
+        outcome: Result<&crate::SendMailResponseDto, &str>,
+    ) -> Result<BatchApprovalItemResultDto, CoreError> {
+        self.lock_storage()?.finalize_mcp_send_email_execution(
+            prepared,
+            outcome,
+            unix_now_secs(),
+        )
+    }
+
+    /// Execute `archive`, `trash`, or `expunge` directly after explicit user
+    /// confirmation inside the assistant UI (zero `approval_queue` inserts).
+    pub fn execute_assistant_confirmed_cleanup(
+        &self,
+        message_ids: &[String],
+        action: crate::cleanup::CleanupAction,
+        reason: Option<&str>,
+        daemon_connected: bool,
+    ) -> Result<crate::mcp::storage_ops::AssistantDirectCleanupOutcome, CoreError>
+    {
+        self.lock_storage()?.execute_assistant_confirmed_cleanup(
+            message_ids,
+            action,
+            reason,
+            daemon_connected,
+            unix_now_secs(),
+        )
+    }
+
+    /// Create a category directly after explicit user confirmation inside the
+    /// assistant UI, preserving `undoToken`.
+    pub fn assistant_create_category(
+        &self,
+        req: &crate::mcp::types::McpCreateCategoryRequest,
+    ) -> Result<crate::mcp::types::McpCategoryWriteResponseDto, CoreError> {
+        self.lock_storage()?
+            .assistant_create_category(req, unix_now_secs())
+    }
+
+    /// Classify messages directly after explicit user confirmation inside the
+    /// assistant UI, preserving `undoToken`.
+    pub fn assistant_classify_messages(
+        &self,
+        req: &crate::mcp::types::McpClassifyMessagesRequest,
+    ) -> Result<crate::mcp::types::McpClassifyMessagesResponseDto, CoreError>
+    {
+        self.lock_storage()?
+            .assistant_classify_messages(req, unix_now_secs())
+    }
+
+    /// Apply a classification rule directly after explicit user confirmation
+    /// inside the assistant UI, preserving `undoToken`.
+    pub fn assistant_mark_rule(
+        &self,
+        req: &crate::mcp::types::McpMarkRuleRequest,
+    ) -> Result<crate::mcp::types::McpMarkRuleResponseDto, CoreError> {
+        self.lock_storage()?
+            .assistant_mark_rule(req, unix_now_secs())
+    }
+
+    /// Validate an explicitly UI-confirmed assistant unsubscribe request
+    /// against `CleanupGuard` protections.
+    pub fn prepare_direct_confirmed_unsubscribe(
+        &self,
+        message_id: &str,
+    ) -> Result<crate::cleanup::MessageUnsubscribeInfo, CoreError> {
+        self.lock_storage()?
+            .prepare_direct_confirmed_unsubscribe(message_id)
+    }
+
+    /// Prepare an explicitly UI-confirmed assistant `send_email` request
+    /// without inserting into `approval_queue`.
+    pub fn prepare_direct_confirmed_send_email(
+        &self,
+        req: &crate::mcp::types::McpSendEmailRequest,
+    ) -> Result<(crate::SendMailRequest, String), CoreError> {
+        self.lock_storage()?
+            .prepare_direct_confirmed_send_email(req)
+    }
+
+    /// Record the audit entry for an explicitly UI-confirmed `send_email`
+    /// execution.
+    pub fn record_direct_confirmed_send_email_audit(
+        &self,
+        account_email: &str,
+        req: &crate::SendMailRequest,
+        outcome: Result<&crate::SendMailResponseDto, &str>,
+    ) -> Result<String, CoreError> {
+        self.lock_storage()?
+            .record_direct_confirmed_send_email_audit(
+                account_email,
+                req,
+                outcome,
+                unix_now_secs(),
+            )
+    }
+
+    /// Persist a PII-scrubbed assistant A2UI repair lesson inside `audit_logs`.
+    pub fn record_assistant_repair_lesson(
+        &self,
+        req: &crate::RecordAssistantRepairLessonRequest,
+    ) -> Result<crate::RecordAssistantRepairLessonResponseDto, CoreError> {
+        self.lock_storage()?
+            .record_assistant_repair_lesson(req, unix_now_secs())
+    }
+
+    /// List recent deduplicated assistant A2UI repair lessons.
+    pub fn list_recent_assistant_repair_lessons(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<String>, CoreError> {
+        self.lock_storage()?
+            .list_recent_assistant_repair_lessons(limit)
+    }
+
     /// Dispatch an MCP tool call inside [`TuulikService`] (used by tests and
     /// daemon IPC requests).
     pub fn call_mcp_tool(
@@ -3136,6 +3337,7 @@ impl TuulikService {
             "expunge_messages"
                 | "bulk_cross_category_delete"
                 | "high_risk_unsubscribe"
+                | "send_email"
         ) && arguments
             .get("urgentInteractive")
             .and_then(serde_json::Value::as_bool)

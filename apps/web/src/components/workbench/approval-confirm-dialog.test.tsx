@@ -2,14 +2,19 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { AppProviders } from "@/components/providers";
-import { requestOpenApprovalDialog } from "@/hooks/use-daemon-events";
+import { requestOpenApprovalDialog, useDaemonEvents } from "@/hooks/use-daemon-events";
 import {
   BrowserMockTransport,
   DEFAULT_MOCK_APPROVALS,
   type ApprovalProposalSummary,
   type TuulikTransport,
 } from "@/services/transport";
-import { ApprovalConfirmDialog, GlobalApprovalDialogHost } from "./approval-confirm-dialog";
+import {
+  ApprovalConfirmDialog,
+  ApprovalReviewView,
+  GlobalApprovalDialogHost,
+} from "./approval-confirm-dialog";
+import { TuulikWorkbench } from "./tuulik-workbench";
 import { createTestQueryClient } from "@/test/render";
 
 function renderApprovalDialog(
@@ -239,5 +244,145 @@ describe("ApprovalConfirmDialog & GlobalApprovalDialogHost", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "待审批" });
     expect(await within(dialog).findByText(DEFAULT_MOCK_APPROVALS[0]!.title)).toBeInTheDocument();
+  });
+
+  it("[TC-004] ApprovalReviewView renders full-bleed and closes window when queue drains", async () => {
+    const user = userEvent.setup();
+    const single = DEFAULT_MOCK_APPROVALS[0]!;
+    const transport = new BrowserMockTransport({ pendingApprovals: [single] });
+    const onClose = vi.fn();
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ApprovalReviewView
+          mode="window"
+          onClose={onClose}
+          proposals={[single]}
+          isLoading={false}
+          error={null}
+          onRefetch={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "关闭窗口" })).toBeNull();
+    expect(screen.getByTestId("approval-review-window")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "批准" }));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("[TC-004] GlobalApprovalDialogHost stays silent in tauri mode (dedicated window owns approvals)", async () => {
+    const baseTransport = new BrowserMockTransport({
+      pendingApprovals: [DEFAULT_MOCK_APPROVALS[0]!],
+    });
+
+    const tauriLikeTransport: TuulikTransport = Object.assign(baseTransport, {
+      mode: "tauri" as const,
+      openApprovalWindow: vi.fn().mockResolvedValue(undefined),
+      closeApprovalWindow: vi.fn().mockResolvedValue(undefined),
+    });
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={tauriLikeTransport}
+        defaultThemePreference="light"
+      >
+        <GlobalApprovalDialogHost />
+      </AppProviders>,
+    );
+
+    requestOpenApprovalDialog();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "待审批" })).toBeNull();
+    });
+  });
+
+  it("[TC-004] clicking StatusBar pending approvals invokes transport.openApprovalWindow when provided", async () => {
+    const user = userEvent.setup();
+
+    const baseTransport = new BrowserMockTransport({
+      pendingApprovals: [DEFAULT_MOCK_APPROVALS[0]!],
+    });
+
+    const openSpy = vi.fn().mockResolvedValue(undefined);
+
+    const tauriLikeTransport: TuulikTransport = Object.assign(baseTransport, {
+      openApprovalWindow: openSpy,
+      closeApprovalWindow: vi.fn().mockResolvedValue(undefined),
+    });
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={tauriLikeTransport}
+        defaultThemePreference="light"
+      >
+        <TuulikWorkbench />
+        <GlobalApprovalDialogHost />
+      </AppProviders>,
+    );
+
+    const approvalsButton = await screen.findByRole("button", { name: /待审批/ });
+    await user.click(approvalsButton);
+
+    await waitFor(() => {
+      expect(openSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole("dialog", { name: "待审批" })).toBeNull();
+  });
+
+  it("clears StatusBar pending approvals badge when tuulik://approvals-resolved fires from another window", async () => {
+    const single = DEFAULT_MOCK_APPROVALS[0]!;
+    const transport = new BrowserMockTransport({ pendingApprovals: [single] });
+    let emitApprovalsResolved: (() => void) | undefined;
+
+    const approvalsResolvedListenFn = vi.fn(async (_eventName: string, handler: () => void) => {
+      emitApprovalsResolved = handler;
+
+      return () => {};
+    });
+
+    function EventsBridge() {
+      useDaemonEvents({
+        enabled: true,
+        approvalsResolvedListenFn,
+      });
+
+      return null;
+    }
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <EventsBridge />
+        <TuulikWorkbench />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByRole("button", { name: /待审批 1/ })).toBeInTheDocument();
+    expect(approvalsResolvedListenFn).toHaveBeenCalledWith(
+      "tuulik://approvals-resolved",
+      expect.any(Function),
+    );
+
+    await transport.resolveApprovalBatch({
+      decisions: [{ proposalId: single.id, approved: false, reviewerNote: null }],
+    });
+    emitApprovalsResolved?.();
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /待审批/ })).toBeNull();
+    });
   });
 });

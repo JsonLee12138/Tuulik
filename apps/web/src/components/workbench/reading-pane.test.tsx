@@ -621,4 +621,56 @@ describe("ReadingPane (Phase 2 Sandboxed Reader)", () => {
     createObjectUrlSpy.mockRestore();
     revokeSpy.mockRestore();
   });
+
+  it("shows empty state and calls onMessageMissing on not-found errors, while preserving alert for real errors", async () => {
+    const transport = new BrowserMockTransport();
+    const onMessageMissing = vi.fn();
+
+    const getDetailSpy = vi
+      .spyOn(transport, "getMessageDetail")
+      .mockRejectedValueOnce(new Error("not found: message `msg-deleted-1`"));
+
+    const { rerender } = render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ReadingPane
+          messageId="msg-deleted-1"
+          categoriesById={new Map()}
+          hasMessages={false}
+          onMessageMissing={onMessageMissing}
+          onToggleRead={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText("暂无可阅读邮件")).toBeInTheDocument();
+    expect(screen.queryByText("邮件详情加载失败")).toBeNull();
+    await waitFor(() => {
+      expect(onMessageMissing).toHaveBeenCalledTimes(1);
+      expect(onMessageMissing).toHaveBeenCalledWith("msg-deleted-1");
+    });
+
+    getDetailSpy.mockRejectedValue(new Error("IPC connection lost"));
+    rerender(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ReadingPane
+          messageId="msg-broken-1"
+          categoriesById={new Map()}
+          hasMessages
+          onMessageMissing={onMessageMissing}
+          onToggleRead={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText("邮件详情加载失败")).toBeInTheDocument();
+    expect(onMessageMissing).toHaveBeenCalledTimes(1);
+  });
 });

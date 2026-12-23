@@ -42,6 +42,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
 import { QuickReplyComposer, type QuickReplyLaunchIntent } from "./quick-reply-composer";
+import { isMessageNotFoundError } from "@/lib/error";
 import { requestExternalLinkAction } from "@/lib/external-link-preference";
 import { tokenizePlainTextLinks } from "@/lib/linkify-plain-text";
 import { useAutoLoadRemoteImages } from "@/lib/remote-images-preference";
@@ -95,6 +96,8 @@ export interface ReadingPaneProps {
   messageId: string | null;
   categoriesById: Map<string, CategorySummary>;
   activeFolder?: FolderFilterRole;
+  hasMessages?: boolean;
+  onMessageMissing?: (messageId: string) => void;
   onToggleRead: (messageId: string, nextIsRead: boolean) => void;
   onToggleStar?: (messageId: string, nextStarred: boolean) => void;
   onArchiveMessage?: (messageId: string) => void;
@@ -115,6 +118,8 @@ export function ReadingPane({
   messageId,
   categoriesById,
   activeFolder = "inbox",
+  hasMessages = true,
+  onMessageMissing,
   onToggleRead,
   onToggleStar,
   onArchiveMessage,
@@ -162,6 +167,36 @@ export function ReadingPane({
   const [allowedRemoteImageIds, setAllowedRemoteImageIds] = useState<Set<string>>(() => new Set());
 
   const detail = detailQuery.data ?? null;
+  const reportedMissingIdRef = useRef<string | null>(null);
+
+  const isMissingMessageError = Boolean(
+    messageId && detailQuery.error && isMessageNotFoundError(detailQuery.error),
+  );
+
+  useEffect(() => {
+    if (!messageId || detailQuery.isSuccess) {
+      reportedMissingIdRef.current = null;
+
+      return;
+    }
+
+    if (
+      detailQuery.isError &&
+      !detailQuery.isFetching &&
+      isMessageNotFoundError(detailQuery.error) &&
+      reportedMissingIdRef.current !== messageId
+    ) {
+      reportedMissingIdRef.current = messageId;
+      onMessageMissing?.(messageId);
+    }
+  }, [
+    detailQuery.error,
+    detailQuery.isError,
+    detailQuery.isFetching,
+    detailQuery.isSuccess,
+    messageId,
+    onMessageMissing,
+  ]);
 
   const privacyQuery = useQuery({
     queryKey: ["privacy-settings"],
@@ -457,24 +492,47 @@ export function ReadingPane({
     setRemoteImagesForMessage(detail.id, allow);
   };
 
-  if (!messageId) {
-    return (
-      <section
-        data-tour="reading-pane-empty"
-        aria-label={t("regionLabel")}
-        className="flex h-full min-h-0 flex-col items-center justify-center bg-background p-6"
-      >
+  const renderEmptyState = () => (
+    <section
+      data-tour="reading-pane-empty"
+      aria-label={t("regionLabel")}
+      className="flex h-full min-h-0 flex-col bg-background p-6"
+    >
+      {showBackButton && onBackToList && (
+        <div className="mb-3">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onBackToList}
+            {...backIcon.triggerProps}
+            className="h-7 gap-1 px-2 text-xs"
+          >
+            <ArrowLeftIcon size={14} className="size-3.5" {...backIcon.iconProps} />
+            {t("backToList")}
+          </Button>
+        </div>
+      )}
+      <div className="flex flex-1 flex-col items-center justify-center">
         <Empty className="border-0">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <MailOpenIcon className="size-5" aria-hidden="true" />
             </EmptyMedia>
-            <EmptyTitle className="text-sm">{t("emptyTitle")}</EmptyTitle>
-            <EmptyDescription className="text-xs">{t("emptyDescription")}</EmptyDescription>
+            <EmptyTitle className="text-sm">
+              {hasMessages ? t("emptyTitle") : t("noMessagesTitle")}
+            </EmptyTitle>
+            <EmptyDescription className="text-xs">
+              {hasMessages ? t("emptyDescription") : t("noMessagesDescription")}
+            </EmptyDescription>
           </EmptyHeader>
         </Empty>
-      </section>
-    );
+      </div>
+    </section>
+  );
+
+  if (!messageId) {
+    return renderEmptyState();
   }
 
   if (detailQuery.isLoading || (detailQuery.isPending && !detailQuery.error)) {
@@ -507,6 +565,10 @@ export function ReadingPane({
         </div>
       </section>
     );
+  }
+
+  if (isMissingMessageError) {
+    return renderEmptyState();
   }
 
   if (detailQuery.error || !detail) {

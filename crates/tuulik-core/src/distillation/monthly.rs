@@ -72,6 +72,7 @@ pub struct MonthlyProfileContext {
     pub top_domains: Vec<MonthlyDomainStat>,
     pub top_subject_patterns: Vec<MonthlySubjectStat>,
     pub correction_notes: Vec<MonthlyCorrectionNote>,
+    pub repair_lessons: Vec<String>,
     pub active_rules_count: usize,
     pub previous_profile_prompt: Option<String>,
     pub previous_profile_version: Option<u32>,
@@ -246,6 +247,10 @@ impl Storage {
             None => (None, None, false),
         };
 
+        let repair_lessons = self
+            .list_recent_assistant_repair_lessons(8)
+            .unwrap_or_default();
+
         Ok(Some(MonthlyProfileContext {
             effective_messages,
             total_records: rows.len(),
@@ -253,6 +258,7 @@ impl Storage {
             top_domains,
             top_subject_patterns,
             correction_notes,
+            repair_lessons,
             active_rules_count,
             previous_profile_prompt,
             previous_profile_version,

@@ -68,6 +68,16 @@ function formatFriendlyAuditAction(t: TFunction<"settings">, action: string): st
       return t("rules.auditLogs.actions.highRiskUnsubscribe");
     case "high_risk_unsubscribe:failed":
       return t("rules.auditLogs.actions.unsubscribeFailed");
+    case "send_email":
+      return t("rules.auditLogs.actions.sendEmail");
+    case "send_email:failed":
+      return t("rules.auditLogs.actions.sendEmailFailed");
+    case "send_email.rejected":
+      return t("rules.auditLogs.actions.approvalRejected");
+    case "mcp.send_email_queued":
+      return t("rules.auditLogs.actions.mcpSendEmailQueued");
+    case "assistant.a2ui_repair_lesson":
+      return t("rules.auditLogs.actions.assistantRepairLesson");
     case "high_risk_rule_change":
       return t("rules.auditLogs.actions.highRiskRuleChange");
     case "unsubscribe":
@@ -132,6 +142,10 @@ function formatFriendlyActor(t: TFunction<"settings">, actor: string): string {
     case "user_mark":
     case "userMark":
       return t("rules.auditLogs.actors.user");
+    case "user_assistant_confirm":
+      return t("rules.auditLogs.actors.assistantConfirm");
+    case "user_assistant_repair":
+      return t("rules.auditLogs.actors.assistantRepair");
     case "mcp_client":
     case "mcpClient":
       return t("rules.auditLogs.actors.mcpClient");

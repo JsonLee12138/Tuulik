@@ -69,8 +69,8 @@ use tuulik_core::{
     LocalLlmRuntimeStatusDto, MarkMessageReadRequest,
     MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, McpAccessMode,
-    McpToolError, McpUnsubscribePrepareOutcome, MessageDetailDto,
-    MessageFolderActionResponseDto, MessageListResponseDto,
+    McpSendEmailPrepareOutcome, McpToolError, McpUnsubscribePrepareOutcome,
+    MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
     MessageSearchHitDto, MessageUnsubscribeInfo, NotificationPolicyDto,
     OAuthLoginStatus, PlanCleanupRequest, ProbeAcpConnectionResponseDto,
     ProbeAiSlotRequest, ProbeAiSlotResponseDto, ProviderDetectionDto,
@@ -560,6 +560,31 @@ pub trait UnsubscribeExecutor: Send + Sync + fmt::Debug {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LiveRfc8058UnsubscribeExecutor;
 
+/// Pluggable executor delivering approved MCP `send_email` proposals over SMTP.
+pub trait SendMailExecutor: Send + Sync + fmt::Debug {
+    fn send_mail(
+        &self,
+        service: &TuulikService,
+        sync_executor: &LiveImapSyncExecutor,
+        req: &SendMailRequest,
+    ) -> Result<SendMailResponseDto, CoreError>;
+}
+
+/// Production SMTP executor forwarding to [`crate::compose::send_mail_blocking`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LiveComposeSendMailExecutor;
+
+impl SendMailExecutor for LiveComposeSendMailExecutor {
+    fn send_mail(
+        &self,
+        service: &TuulikService,
+        sync_executor: &LiveImapSyncExecutor,
+        req: &SendMailRequest,
+    ) -> Result<SendMailResponseDto, CoreError> {
+        crate::compose::send_mail_blocking(service, sync_executor, req)
+    }
+}
+
 impl UnsubscribeExecutor for LiveRfc8058UnsubscribeExecutor {
     fn unsubscribe(
         &self,
@@ -596,6 +621,7 @@ pub struct IpcDispatcher {
     supervisor: Option<SyncSupervisorHandle>,
     distill_scheduler: Option<DistillSchedulerHandle>,
     unsubscribe_executor: Arc<dyn UnsubscribeExecutor>,
+    send_mail_executor: Arc<dyn SendMailExecutor>,
     connection_tester: Arc<dyn AccountConnectionTester>,
     oauth_login_runner: Arc<dyn OAuthLoginRunner>,
     approval_gui_launcher: Option<Arc<dyn ApprovalGuiLauncher>>,
@@ -604,6 +630,8 @@ pub struct IpcDispatcher {
     local_llm_manager: Option<Arc<crate::local_llm_manager::LocalLlmManager>>,
     assistant_runtime: Option<Arc<crate::assistant::AssistantRuntime>>,
     in_flight_unsubscribes: Arc<Mutex<HashSet<String>>>,
+    in_flight_send_emails: Arc<Mutex<HashSet<String>>>,
+    in_flight_a2ui_surfaces: Arc<Mutex<HashSet<String>>>,
     batch_triage_state: Arc<Mutex<Option<ActiveBatchTriage>>>,
     attachment_cache_dir: Option<PathBuf>,
 }
@@ -627,6 +655,23 @@ impl Drop for ActiveBatchTriageGuard {
         {
             *guard = None;
         }
+    }
+}
+
+fn build_a2ui_surface_guard_key(
+    assistant_message_id: Option<&str>,
+    surface_id: &str,
+) -> Option<String> {
+    let sid = surface_id.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    match assistant_message_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(mid) => Some(format!("{mid}::{sid}")),
+        None => Some(format!("::{sid}")),
     }
 }
 
@@ -684,6 +729,7 @@ impl IpcDispatcher {
             supervisor: None,
             distill_scheduler: None,
             unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
+            send_mail_executor: Arc::new(LiveComposeSendMailExecutor),
             connection_tester: Arc::new(LiveAccountConnectionTester::new()),
             oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
             approval_gui_launcher: None,
@@ -692,6 +738,8 @@ impl IpcDispatcher {
             local_llm_manager: None,
             assistant_runtime: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
+            in_flight_send_emails: Arc::new(Mutex::new(HashSet::new())),
+            in_flight_a2ui_surfaces: Arc::new(Mutex::new(HashSet::new())),
             batch_triage_state: Arc::new(Mutex::new(None)),
             attachment_cache_dir: None,
         }
@@ -715,6 +763,7 @@ impl IpcDispatcher {
             supervisor: None,
             distill_scheduler: None,
             unsubscribe_executor: Arc::new(LiveRfc8058UnsubscribeExecutor),
+            send_mail_executor: Arc::new(LiveComposeSendMailExecutor),
             connection_tester: Arc::new(LiveAccountConnectionTester::new()),
             oauth_login_runner: Arc::new(LiveOAuthLoginRunner::new()),
             approval_gui_launcher: None,
@@ -723,6 +772,8 @@ impl IpcDispatcher {
             local_llm_manager: None,
             assistant_runtime: None,
             in_flight_unsubscribes: Arc::new(Mutex::new(HashSet::new())),
+            in_flight_send_emails: Arc::new(Mutex::new(HashSet::new())),
+            in_flight_a2ui_surfaces: Arc::new(Mutex::new(HashSet::new())),
             batch_triage_state: Arc::new(Mutex::new(None)),
             attachment_cache_dir: None,
         }
@@ -947,6 +998,17 @@ impl IpcDispatcher {
         executor: Arc<dyn UnsubscribeExecutor>,
     ) -> Self {
         self.unsubscribe_executor = executor;
+        self
+    }
+
+    /// Override the [`SendMailExecutor`] used when approving MCP `send_email`
+    /// proposals (for deterministic integration tests).
+    #[must_use]
+    pub fn with_send_mail_executor(
+        mut self,
+        executor: Arc<dyn SendMailExecutor>,
+    ) -> Self {
+        self.send_mail_executor = executor;
         self
     }
 
@@ -1400,8 +1462,447 @@ impl IpcDispatcher {
         req: &tuulik_core::ExecuteAssistantA2uiActionRequest,
     ) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, CoreError>
     {
+        let _in_flight_guard = if let Some(guard_key) =
+            build_a2ui_surface_guard_key(
+                req.assistant_message_id.as_deref(),
+                &req.surface_id,
+            ) {
+            let Some(guard) = InFlightProposalGuard::try_acquire(
+                &self.in_flight_a2ui_surfaces,
+                &guard_key,
+            ) else {
+                return Err(CoreError::Conflict(
+                    "该卡片操作正在执行中，请勿重复提交".to_owned(),
+                ));
+            };
+            Some(guard)
+        } else {
+            None
+        };
+
+        if let Some(existing) =
+            self.service.get_assistant_surface_action_state(
+                req.assistant_message_id.as_deref(),
+                &req.surface_id,
+            )?
+            && !existing.undone
+            && matches!(
+                existing.status.as_str(),
+                "executed" | "queued_for_approval"
+            )
+        {
+            return Ok(tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                status: existing.status,
+                message: existing.message,
+                undo_token: existing.undo_token,
+                approval_id: existing.approval_id,
+                already_executed: true,
+            });
+        }
+
+        let (canonical_action, _) =
+            crate::assistant::normalize_assistant_a2ui_action(req)?;
+        let resp = self.execute_assistant_a2ui_action_inner(req)?;
+        if matches!(resp.status.as_str(), "executed" | "queued_for_approval")
+            && let Err(persist_err) =
+                self.service.record_assistant_surface_action_state(
+                    req.assistant_message_id.as_deref(),
+                    &req.surface_id,
+                    &canonical_action,
+                    &resp.status,
+                    &resp.message,
+                    resp.undo_token.clone(),
+                    resp.approval_id.clone(),
+                )
+        {
+            tracing::warn!(
+                error = %persist_err,
+                surface_id = %req.surface_id,
+                "failed to persist A2UI surface action state"
+            );
+        }
+        Ok(resp)
+    }
+
+    fn execute_assistant_a2ui_action_inner(
+        &self,
+        req: &tuulik_core::ExecuteAssistantA2uiActionRequest,
+    ) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, CoreError>
+    {
+        if req.confirmed_in_ui {
+            let (action, args) =
+                crate::assistant::normalize_assistant_a2ui_action(req)?;
+            let args_snapshot = args.clone();
+            match action.as_str() {
+                "send_email" => {
+                    let send_req: tuulik_core::mcp::types::McpSendEmailRequest =
+                        serde_json::from_value(args).map_err(|err| {
+                            CoreError::InvalidInput(format!(
+                                "invalid send_email payload: {err}"
+                            ))
+                        })?;
+                    let (prepared, account_email) = self
+                        .service
+                        .prepare_direct_confirmed_send_email(&send_req)?;
+                    let send_res = self.send_mail_executor.send_mail(
+                        &self.service,
+                        self.quick_reply_executor.sync_executor(),
+                        &prepared,
+                    );
+                    return match send_res {
+                        Ok(resp) => {
+                            if let Err(audit_err) = self
+                                .service
+                                .record_direct_confirmed_send_email_audit(
+                                    &account_email,
+                                    &prepared,
+                                    Ok(&resp),
+                                )
+                            {
+                                tracing::warn!(
+                                    error = %audit_err,
+                                    "failed to record direct confirmed send_email audit log"
+                                );
+                            }
+                            let recipient =
+                                prepared.to.first().map_or("", String::as_str);
+                            Ok(
+                                tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                                    status: "executed".to_owned(),
+                                    message: format!("邮件已发送至 {recipient}"),
+                                    undo_token: None,
+                                    approval_id: None,
+                                    already_executed: false,
+                                },
+                            )
+                        }
+                        Err(err) => {
+                            let err_msg = err.to_string();
+                            if let Err(audit_err) = self
+                                .service
+                                .record_direct_confirmed_send_email_audit(
+                                    &account_email,
+                                    &prepared,
+                                    Err(&err_msg),
+                                )
+                            {
+                                tracing::warn!(
+                                    error = %audit_err,
+                                    "failed to record direct confirmed send_email failure audit log"
+                                );
+                            }
+                            Err(err)
+                        }
+                    };
+                }
+                "archive_messages" | "trash_messages" | "expunge_messages" => {
+                    let cleanup_action = match action.as_str() {
+                        "archive_messages" => {
+                            tuulik_core::CleanupAction::Archive
+                        }
+                        "trash_messages" => tuulik_core::CleanupAction::Trash,
+                        _ => tuulik_core::CleanupAction::Expunge,
+                    };
+                    let parsed: tuulik_core::McpTrashMessagesRequest =
+                        serde_json::from_value(args).map_err(|err| {
+                            CoreError::InvalidInput(format!(
+                                "invalid {action} payload: {err}"
+                            ))
+                        })?;
+                    let outcome =
+                        self.service.execute_assistant_confirmed_cleanup(
+                            &parsed.message_ids,
+                            cleanup_action,
+                            parsed.reason.as_deref(),
+                            true,
+                        )?;
+                    if outcome.affected_count > 0 {
+                        self.emit_acp_mutation(
+                            "cleanupExecuted",
+                            outcome.message_ids,
+                        );
+                    }
+                    let mut msg =
+                        crate::assistant::format_a2ui_action_result_message(
+                            &action,
+                            &args_snapshot,
+                            None,
+                            Some(outcome.affected_count),
+                        );
+                    if outcome.skipped_count > 0 {
+                        use std::fmt::Write as _;
+                        let _ = write!(
+                            msg,
+                            "（已跳过 {} 封受保护邮件）",
+                            outcome.skipped_count
+                        );
+                    }
+                    return Ok(
+                        tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                            status: "executed".to_owned(),
+                            message: msg,
+                            undo_token: outcome.undo_token,
+                            approval_id: None,
+                            already_executed: false,
+                        },
+                    );
+                }
+                "bulk_cross_category_delete" => {
+                    let parsed: tuulik_core::McpBulkCrossCategoryDeleteRequest =
+                        serde_json::from_value(args).map_err(|err| {
+                            CoreError::InvalidInput(format!(
+                                "invalid bulk_cross_category_delete payload: {err}"
+                            ))
+                        })?;
+                    let cleanup_action = parsed
+                        .action
+                        .unwrap_or(tuulik_core::CleanupAction::Trash);
+                    if cleanup_action == tuulik_core::CleanupAction::Archive {
+                        return Err(CoreError::InvalidInput(
+                            "bulk_cross_category_delete only accepts `trash` or `expunge`"
+                                .to_owned(),
+                        ));
+                    }
+                    let outcome =
+                        self.service.execute_assistant_confirmed_cleanup(
+                            &parsed.message_ids,
+                            cleanup_action,
+                            parsed.reason.as_deref(),
+                            true,
+                        )?;
+                    if outcome.affected_count > 0 {
+                        self.emit_acp_mutation(
+                            "cleanupExecuted",
+                            outcome.message_ids,
+                        );
+                    }
+                    let mut msg =
+                        crate::assistant::format_a2ui_action_result_message(
+                            &action,
+                            &args_snapshot,
+                            None,
+                            Some(outcome.affected_count),
+                        );
+                    if outcome.skipped_count > 0 {
+                        use std::fmt::Write as _;
+                        let _ = write!(
+                            msg,
+                            "（已跳过 {} 封受保护邮件）",
+                            outcome.skipped_count
+                        );
+                    }
+                    return Ok(
+                        tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                            status: "executed".to_owned(),
+                            message: msg,
+                            undo_token: outcome.undo_token,
+                            approval_id: None,
+                            already_executed: false,
+                        },
+                    );
+                }
+                "classify_messages" => {
+                    let parsed: tuulik_core::McpClassifyMessagesRequest =
+                        serde_json::from_value(args).map_err(|err| {
+                            CoreError::InvalidInput(format!(
+                                "invalid classify_messages payload: {err}"
+                            ))
+                        })?;
+                    let res =
+                        self.service.assistant_classify_messages(&parsed)?;
+                    if res.updated_count > 0 {
+                        self.emit_acp_mutation(
+                            "triageUpdated",
+                            parsed.message_ids,
+                        );
+                    }
+                    return Ok(
+                        tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                            status: "executed".to_owned(),
+                            message:
+                                crate::assistant::format_a2ui_action_result_message(
+                                    &action,
+                                    &args_snapshot,
+                                    None,
+                                    Some(res.updated_count),
+                                ),
+                            undo_token: Some(res.undo_token),
+                            approval_id: None,
+                            already_executed: false,
+                        },
+                    );
+                }
+                "mark_rule" => {
+                    let parsed: tuulik_core::McpMarkRuleRequest =
+                        serde_json::from_value(args).map_err(|err| {
+                            CoreError::InvalidInput(format!(
+                                "invalid mark_rule payload: {err}"
+                            ))
+                        })?;
+                    let res = self.service.assistant_mark_rule(&parsed)?;
+                    return Ok(
+                        tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                            status: "executed".to_owned(),
+                            message:
+                                crate::assistant::format_a2ui_action_result_message(
+                                    &action,
+                                    &args_snapshot,
+                                    None,
+                                    Some(1),
+                                ),
+                            undo_token: Some(res.undo_token),
+                            approval_id: None,
+                            already_executed: false,
+                        },
+                    );
+                }
+                "create_category" => {
+                    let parsed: tuulik_core::McpCreateCategoryRequest =
+                        serde_json::from_value(args).map_err(|err| {
+                            CoreError::InvalidInput(format!(
+                                "invalid create_category payload: {err}"
+                            ))
+                        })?;
+                    let res =
+                        self.service.assistant_create_category(&parsed)?;
+                    return Ok(
+                        tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                            status: "executed".to_owned(),
+                            message:
+                                crate::assistant::format_a2ui_action_result_message(
+                                    &action,
+                                    &args_snapshot,
+                                    None,
+                                    Some(1),
+                                ),
+                            undo_token: Some(res.undo_token),
+                            approval_id: None,
+                            already_executed: false,
+                        },
+                    );
+                }
+                "update_category" => {
+                    let parsed: tuulik_core::McpUpdateCategoryRequest =
+                        serde_json::from_value(args).map_err(|err| {
+                            CoreError::InvalidInput(format!(
+                                "invalid update_category payload: {err}"
+                            ))
+                        })?;
+                    let _ = self.service.update_category_with_actor(
+                        &UpdateCategoryRequest {
+                            category_id: parsed.category_id,
+                            name: parsed.name,
+                            description_prompt: parsed.description_prompt,
+                            default_urgency: parsed.default_urgency,
+                            default_merge: parsed.default_merge,
+                            color_token: parsed.color_token,
+                            sort_order: parsed.sort_order,
+                        },
+                        "user_assistant_confirm",
+                    )?;
+                    return Ok(
+                        tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                            status: "executed".to_owned(),
+                            message:
+                                crate::assistant::format_a2ui_action_result_message(
+                                    &action,
+                                    &args_snapshot,
+                                    None,
+                                    Some(1),
+                                ),
+                            undo_token: None,
+                            approval_id: None,
+                            already_executed: false,
+                        },
+                    );
+                }
+                "delete_category" => {
+                    let parsed: tuulik_core::McpDeleteCategoryRequest =
+                        serde_json::from_value(args).map_err(|err| {
+                            CoreError::InvalidInput(format!(
+                                "invalid delete_category payload: {err}"
+                            ))
+                        })?;
+                    let _ = self.service.delete_category_with_actor(
+                        &DeleteCategoryRequest {
+                            category_id: parsed.category_id,
+                            fallback_category_id: parsed.fallback_category_id,
+                        },
+                        "user_assistant_confirm",
+                    )?;
+                    return Ok(
+                        tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                            status: "executed".to_owned(),
+                            message:
+                                crate::assistant::format_a2ui_action_result_message(
+                                    &action,
+                                    &args_snapshot,
+                                    None,
+                                    Some(1),
+                                ),
+                            undo_token: None,
+                            approval_id: None,
+                            already_executed: false,
+                        },
+                    );
+                }
+                "high_risk_unsubscribe" => {
+                    let parsed: tuulik_core::McpHighRiskUnsubscribeRequest =
+                        serde_json::from_value(args).map_err(|err| {
+                            CoreError::InvalidInput(format!(
+                                "invalid high_risk_unsubscribe payload: {err}"
+                            ))
+                        })?;
+                    let info =
+                        self.service.prepare_direct_confirmed_unsubscribe(
+                            &parsed.message_id,
+                        )?;
+                    let resp = self.unsubscribe_executor.unsubscribe(&info);
+                    let _ = self.service.record_unsubscribe_audit(
+                        &info.message_id,
+                        &resp,
+                        "user_assistant_confirm",
+                    )?;
+                    if matches!(
+                        resp.status,
+                        tuulik_core::UnsubscribeStatus::Failed
+                            | tuulik_core::UnsubscribeStatus::Unsupported
+                    ) {
+                        return Err(CoreError::Adapter(resp.message));
+                    }
+                    return Ok(
+                        tuulik_core::ExecuteAssistantA2uiActionResponseDto {
+                            status: "executed".to_owned(),
+                            message:
+                                crate::assistant::format_a2ui_action_result_message(
+                                    &action,
+                                    &args_snapshot,
+                                    None,
+                                    Some(1),
+                                ),
+                            undo_token: None,
+                            approval_id: None,
+                            already_executed: false,
+                        },
+                    );
+                }
+                other => {
+                    return Err(CoreError::InvalidInput(format!(
+                        "disallowed A2UI action `{other}`"
+                    )));
+                }
+            }
+        }
         self.resolve_assistant_runtime()?
             .execute_assistant_a2ui_action(req)
+    }
+
+    pub fn record_assistant_repair_lesson(
+        &self,
+        req: &tuulik_core::RecordAssistantRepairLessonRequest,
+    ) -> Result<tuulik_core::RecordAssistantRepairLessonResponseDto, CoreError>
+    {
+        self.service.record_assistant_repair_lesson(req)
     }
 
     pub fn get_privacy_settings(
@@ -2626,6 +3127,11 @@ impl IpcDispatcher {
                     .is_mcp_unsubscribe_proposal(&decision.proposal_id)?
             {
                 results.push(self.resolve_single_mcp_unsubscribe(decision)?);
+            } else if self
+                .service
+                .is_mcp_send_email_proposal(&decision.proposal_id)?
+            {
+                results.push(self.resolve_single_mcp_send_email(decision)?);
             } else {
                 let single = self.service.resolve_approval_batch(
                     &ResolveApprovalBatchRequest {
@@ -2636,6 +3142,49 @@ impl IpcDispatcher {
             }
         }
         Ok(ResolveApprovalBatchResponseDto { results })
+    }
+
+    fn resolve_single_mcp_send_email(
+        &self,
+        decision: &ApprovalDecisionDto,
+    ) -> Result<BatchApprovalItemResultDto, CoreError> {
+        let Some(_guard) = InFlightProposalGuard::try_acquire(
+            &self.in_flight_send_emails,
+            &decision.proposal_id,
+        ) else {
+            return Ok(BatchApprovalItemResultDto {
+                proposal_id: decision.proposal_id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified: false,
+                message: format!(
+                    "send_email proposal `{}` is already in-flight",
+                    decision.proposal_id
+                ),
+            });
+        };
+
+        let prepared =
+            match self.service.prepare_mcp_send_email_execution(decision)? {
+                McpSendEmailPrepareOutcome::Ready(prepared) => *prepared,
+                McpSendEmailPrepareOutcome::ImmediateOutcome(outcome) => {
+                    return Ok(outcome);
+                }
+            };
+
+        let send_res = self.send_mail_executor.send_mail(
+            &self.service,
+            self.quick_reply_executor.sync_executor(),
+            &prepared.request,
+        );
+        match send_res {
+            Ok(resp) => self
+                .service
+                .finalize_mcp_send_email_execution(&prepared, Ok(&resp)),
+            Err(err) => self.service.finalize_mcp_send_email_execution(
+                &prepared,
+                Err(&err.to_string()),
+            ),
+        }
     }
 
     fn resolve_single_mcp_unsubscribe(
@@ -3027,6 +3576,14 @@ impl IpcDispatcher {
                     parse_ipc_params(params)?;
                 serde_json::to_value(
                     self.execute_assistant_a2ui_action(&payload)?,
+                )?
+            }
+            "record_assistant_repair_lesson"
+            | "assistant.record_repair_lesson" => {
+                let payload: tuulik_core::RecordAssistantRepairLessonRequest =
+                    parse_ipc_params(params)?;
+                serde_json::to_value(
+                    self.record_assistant_repair_lesson(&payload)?,
                 )?
             }
             "get_privacy_settings" | "settings.get_privacy" => {
@@ -3818,6 +4375,15 @@ impl IpcClient {
     {
         let params = serde_json::to_value(req)?;
         self.call("execute_assistant_a2ui_action", params)
+    }
+
+    pub fn record_assistant_repair_lesson(
+        &mut self,
+        req: &tuulik_core::RecordAssistantRepairLessonRequest,
+    ) -> Result<tuulik_core::RecordAssistantRepairLessonResponseDto, IpcError>
+    {
+        let params = serde_json::to_value(req)?;
+        self.call("record_assistant_repair_lesson", params)
     }
 
     pub fn get_privacy_settings(

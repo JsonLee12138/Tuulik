@@ -823,4 +823,88 @@ mod tests {
         assert!(!masked_html.contains("482910"));
         assert!(masked_html.contains(tuulik_core::OTP_DISPLAY_MASK));
     }
+
+    #[test]
+    fn tc_004_shell_html_dark_theme_uses_plaintext_dark_canvas() {
+        let storage = tuulik_core::Storage::open_in_memory().expect("db");
+        let service = tuulik_core::TuulikService::new(
+            storage,
+            tuulik_core::PlatformAdapters::headless_default(),
+            tuulik_core::BatchedApprovalPolicy::default(),
+            tuulik_core::ServiceRuntimeInfo::default(),
+        );
+        service
+            .add_account(&tuulik_core::NewAccount {
+                id: "acc-shell-dark".to_owned(),
+                email: "me@example.com".to_owned(),
+                display_name: "Me".to_owned(),
+                provider_id: "gmail".to_owned(),
+                auth_mode: tuulik_core::AuthMode::AppPassword,
+                credential_ref: "tuulik.mail:acc-shell-dark".to_owned(),
+                imap_host: "imap.gmail.com".to_owned(),
+                imap_port: 993,
+                smtp_host: "smtp.gmail.com".to_owned(),
+                smtp_port: 465,
+                sync_status: tuulik_core::SyncStatus::Idle,
+                last_sync_at: None,
+                created_at: 1_796_400_000,
+            })
+            .expect("create account");
+        service
+            .upsert_message_record(&tuulik_core::NewMessageRecord {
+                id: "msg-shell-dark".to_owned(),
+                account_id: "acc-shell-dark".to_owned(),
+                remote_uid: 1,
+                thread_id: "thr-shell-dark".to_owned(),
+                rfc_message_id: Some("<shell@example.com>".to_owned()),
+                reply_to_email: None,
+                in_reply_to: None,
+                references_header: None,
+                from_name: Some("Gmail".to_owned()),
+                from_email: "sender@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                to_emails: vec!["me@example.com".to_owned()],
+                cc_emails: Vec::new(),
+                subject: "测试邮件".to_owned(),
+                snippet: "你好，这是一封测试邮件".to_owned(),
+                body_text: "你好，这是一封测试邮件".to_owned(),
+                body_html: Some("<p></p>".to_owned()),
+                attachments: Vec::new(),
+                list_id: None,
+                list_unsubscribe: None,
+                list_unsub_post: None,
+                folder_role: Some(tuulik_core::FolderRole::Inbox),
+                remote_msg_id: None,
+                body_truncated: false,
+                category_id: "work".to_owned(),
+                urgency: tuulik_core::Urgency::Digest,
+                triage_source: tuulik_core::TriageSource::Fallback,
+                is_read: false,
+                is_starred: false,
+                received_at: 1_796_400_000,
+            })
+            .expect("seed shell message");
+
+        let rendered = service
+            .render_message_html_with_options("msg-shell-dark", false, false)
+            .expect("render");
+        let mut bridge = MockHtmlBridge::default();
+        bridge
+            .bodies
+            .insert("msg-shell-dark".to_owned(), rendered.html);
+        if rendered.is_plaintext {
+            bridge.plaintext_ids.insert("msg-shell-dark".to_owned());
+        }
+
+        let resp = handle_mail_protocol_request(
+            "tuulik-mail://localhost/message/msg-shell-dark?theme=dark",
+            &bridge,
+        );
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = String::from_utf8(resp.into_body()).expect("utf8");
+        assert!(rendered.is_plaintext);
+        assert!(html.contains("你好，这是一封测试邮件"));
+        assert!(html.contains("background:#0d0f14;color:#e5e7eb"));
+        assert!(!html.contains("background:#ffffff;color:#171717"));
+    }
 }

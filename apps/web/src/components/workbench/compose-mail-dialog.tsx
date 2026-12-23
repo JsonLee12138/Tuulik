@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { createImeCompositionHandlers } from "@/lib/ime";
 import {
   Select,
   SelectContent,
@@ -192,6 +193,8 @@ function RecipientChipField({
     [onChange, onDraftChange, values],
   );
 
+  const isComposingRef = useRef(false);
+
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter" || event.key === "," || event.key === ";" || event.key === "Tab") {
       if (draft.trim()) {
@@ -202,6 +205,11 @@ function RecipientChipField({
       onChange(values.slice(0, -1));
     }
   };
+
+  const imeHandlers = createImeCompositionHandlers<HTMLInputElement>({
+    isComposingRef,
+    onKeyDown: handleKeyDown,
+  });
 
   return (
     <div className="space-y-1">
@@ -229,7 +237,9 @@ function RecipientChipField({
           value={draft}
           disabled={disabled}
           onChange={(e) => onDraftChange(e.currentTarget.value)}
-          onKeyDown={handleKeyDown}
+          onCompositionStart={imeHandlers.onCompositionStart}
+          onCompositionEnd={imeHandlers.onCompositionEnd}
+          onKeyDown={imeHandlers.onKeyDown}
           placeholder={values.length === 0 ? placeholder : ""}
           className="min-w-40 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
         />
@@ -423,7 +433,7 @@ export function ComposeMailDialog({
         cc: finalCc,
         bcc: finalBcc,
         subject,
-        bodyHtml: latestBody.html || "<p></p>",
+        bodyHtml: latestBody.html.trim(),
         bodyText: latestBody.text,
         attachments,
       });
@@ -600,7 +610,7 @@ export function ComposeMailDialog({
         cc: finalCc,
         bcc: finalBcc,
         subject: subject.trim(),
-        bodyHtml: latestBody.html || `<p>${latestBody.text}</p>`,
+        bodyHtml: latestBody.html.trim(),
         bodyText: latestBody.text.trim(),
         attachments,
         draftId,

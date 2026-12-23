@@ -513,7 +513,7 @@ fn read_write_exposes_18_tools_executes_l2_audit_undo_and_l3_queue() {
             .as_array()
             .expect("tools")
             .len(),
-        19
+        20
     );
 
     // 1. create_category + conflict guard + undo
@@ -1405,5 +1405,214 @@ fn approval_exec_fails_closed_on_corrupted_payload_and_respects_bulk_delete_acti
     assert_eq!(
         svc.get_message_detail("m-1").expect("d").folder_role,
         "trash"
+    );
+}
+
+/// [TC-001] `ReadWrite` `tools/list` exposes `send_email` and single-account
+/// calls enqueue `send_email` into `approval_queue` as L3.
+#[test]
+fn tc_001_send_email_exposed_and_single_account_queues_l3_approval() {
+    let (_dir, _db_path, service) = seed_rich_service();
+    let backend =
+        ServiceMcpBackend::new(service.clone(), McpAccessMode::ReadWrite, true);
+    let mut server = McpServer::new(backend);
+
+    let list_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let list_resp = send_lines(&mut server, &[list_req]);
+    let tools = list_resp[0]["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let send_spec = tools
+        .iter()
+        .find(|t| t["name"] == "send_email")
+        .expect("tools/list must include send_email");
+    assert_eq!(send_spec["annotations"]["destructiveHint"], true);
+    let props = &send_spec["inputSchema"]["properties"];
+    for key in [
+        "to",
+        "subject",
+        "bodyText",
+        "bodyHtml",
+        "cc",
+        "bcc",
+        "accountId",
+        "reason",
+        "urgentInteractive",
+    ] {
+        assert!(props.get(key).is_some(), "missing schema property `{key}`");
+    }
+
+    let resp = call_tool(
+        &mut server,
+        2,
+        "send_email",
+        json!({
+            "to": ["bob@example.com"],
+            "subject": "Quarterly Sync",
+            "bodyText": "Let's meet tomorrow at 10am."
+        }),
+    );
+    assert_eq!(resp["result"]["isError"], false, "unexpected error: {resp}");
+    let sc = &resp["result"]["structuredContent"];
+    assert_eq!(sc["queued"], true);
+    assert_eq!(sc["kind"], "sendEmail");
+    assert!(matches!(
+        sc["status"].as_str(),
+        Some("urgentReviewPrompted" | "queuedForReview")
+    ));
+    let proposal_id = sc["proposalId"].as_str().expect("proposalId");
+    let pending = service.list_pending_approvals().expect("pending");
+    assert!(
+        pending.iter().any(|p| p.id == proposal_id),
+        "approval_queue must contain queued send_email proposal"
+    );
+}
+
+/// [TC-003] `--read-only` rejects `send_email` and invalid/ambiguous inputs
+/// fail closed without inserting approval rows.
+#[test]
+fn tc_003_send_email_read_only_and_validation_guards() {
+    let (_dir, db_path, service) = seed_rich_service();
+    // Add a second account so omitting accountId is ambiguous.
+    Storage::open(&db_path)
+        .expect("open db")
+        .insert_account(&NewAccount {
+            id: "acc-2".to_owned(),
+            email: "second@example.com".to_owned(),
+            display_name: "Second".to_owned(),
+            provider_id: "gmail".to_owned(),
+            auth_mode: AuthMode::AppPassword,
+            credential_ref: "cred-ref-2".to_owned(),
+            imap_host: "imap.example.com".to_owned(),
+            imap_port: 993,
+            smtp_host: "smtp.example.com".to_owned(),
+            smtp_port: 465,
+            sync_status: SyncStatus::Idle,
+            last_sync_at: None,
+            created_at: 1_760_000_000,
+        })
+        .expect("insert second account");
+
+    let ro_backend =
+        ServiceMcpBackend::new(service.clone(), McpAccessMode::ReadOnly, true);
+    let mut ro_server = McpServer::new(ro_backend);
+    let ro_resp = call_tool(
+        &mut ro_server,
+        1,
+        "send_email",
+        json!({
+            "accountId": "acc-1",
+            "to": ["bob@example.com"],
+            "subject": "Hi",
+            "bodyText": "Body"
+        }),
+    );
+    assert_eq!(ro_resp["result"]["isError"], true);
+    assert_eq!(ro_resp["result"]["code"], "READ_ONLY_MODE");
+
+    let rw_backend =
+        ServiceMcpBackend::new(service.clone(), McpAccessMode::ReadWrite, true);
+    let mut rw_server = McpServer::new(rw_backend);
+
+    let cases = [
+        // Missing accountId with 2 accounts
+        json!({
+            "to": ["bob@example.com"],
+            "subject": "Hi",
+            "bodyText": "Body"
+        }),
+        // Empty recipients
+        json!({
+            "accountId": "acc-1",
+            "to": [],
+            "subject": "Hi",
+            "bodyText": "Body"
+        }),
+        // Malformed email
+        json!({
+            "accountId": "acc-1",
+            "to": ["not-an-email"],
+            "subject": "Hi",
+            "bodyText": "Body"
+        }),
+        // Empty subject
+        json!({
+            "accountId": "acc-1",
+            "to": ["bob@example.com"],
+            "subject": "   ",
+            "bodyText": "Body"
+        }),
+        // Empty bodyText and bodyHtml
+        json!({
+            "accountId": "acc-1",
+            "to": ["bob@example.com"],
+            "subject": "Hi",
+            "bodyText": "  ",
+            "bodyHtml": ""
+        }),
+    ];
+
+    for (idx, args) in cases.into_iter().enumerate() {
+        let resp =
+            call_tool(&mut rw_server, (idx as u64) + 10, "send_email", args);
+        assert_eq!(resp["result"]["isError"], true);
+        assert_eq!(resp["result"]["code"], "INVALID_PARAMS");
+    }
+
+    assert!(
+        service
+            .list_pending_approvals()
+            .expect("pending")
+            .is_empty(),
+        "invalid send_email requests must not enqueue approval rows"
+    );
+}
+
+/// [TC-004] Header-injection (`\r`/`\n`) in `to`/`cc`/`bcc`/`subject` is
+/// rejected at enqueue time with zero `approval_queue` rows created.
+#[test]
+fn tc_004_send_email_rejects_header_injection_crlf() {
+    let (_dir, _db_path, service) = seed_rich_service();
+    let backend =
+        ServiceMcpBackend::new(service.clone(), McpAccessMode::ReadWrite, true);
+    let mut server = McpServer::new(backend);
+
+    let cases = [
+        json!({
+            "to": ["bob@example.com\r\nBcc: evil@example.com"],
+            "subject": "Hi",
+            "bodyText": "Body"
+        }),
+        json!({
+            "to": ["bob@example.com"],
+            "cc": ["cc@example.com\nInjected: 1"],
+            "subject": "Hi",
+            "bodyText": "Body"
+        }),
+        json!({
+            "to": ["bob@example.com"],
+            "bcc": ["bcc@example.com\rInjected: 1"],
+            "subject": "Hi",
+            "bodyText": "Body"
+        }),
+        json!({
+            "to": ["bob@example.com"],
+            "subject": "Hello\r\nBcc: evil@example.com",
+            "bodyText": "Body"
+        }),
+    ];
+
+    for (idx, args) in cases.into_iter().enumerate() {
+        let resp = call_tool(&mut server, (idx as u64) + 1, "send_email", args);
+        assert_eq!(resp["result"]["isError"], true);
+        assert_eq!(resp["result"]["code"], "INVALID_PARAMS");
+    }
+
+    assert!(
+        service
+            .list_pending_approvals()
+            .expect("pending")
+            .is_empty(),
+        "CRLF header injection payloads must not enter approval_queue"
     );
 }

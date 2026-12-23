@@ -45,6 +45,9 @@ pub const ALLOWED_A2UI_COMPONENTS: &[&str] = &[
     "TextField",
     "CheckBox",
     "ChoicePicker",
+    "DateTimeInput",
+    "Slider",
+    "Modal",
     "EmailCard",
     "ActionConfirm",
     "RuleForm",
@@ -69,10 +72,10 @@ pub fn build_cleanup_plan_surface(
     action: &str,
     message_ids: &[String],
 ) -> A2uiSurfacePayload {
-    let action_label = match action {
-        "expunge" => "提交永久删除审批",
-        "trash" => "移入垃圾箱",
-        _ => "归档所选邮件",
+    let (action_label, action_cn) = match action {
+        "expunge" => ("提交彻底删除审批", "彻底删除"),
+        "trash" => ("移入回收站", "移入回收站"),
+        _ => ("归档所选邮件", "归档"),
     };
     let messages = vec![
         json!({
@@ -117,7 +120,7 @@ pub fn build_cleanup_plan_surface(
                 "path": "/",
                 "value": {
                     "title": title,
-                    "summary": format!("共影响 {affected_count} 封邮件 · 操作：{action}"),
+                    "summary": format!("共影响 {affected_count} 封邮件 · 操作：{action_cn}"),
                     "affectedCount": affected_count,
                     "action": action,
                 }
@@ -140,6 +143,18 @@ pub fn build_rule_proposal_surface(
     target_category_id: &str,
     urgency: &str,
 ) -> A2uiSurfacePayload {
+    let match_type_cn = match match_type {
+        "sender" => "发件人",
+        "domain" => "域名",
+        "subject_keyword" | "subjectKeyword" => "主题关键词",
+        other => other,
+    };
+    let urgency_cn = match urgency {
+        "instant" => "即时提醒",
+        "digest" => "定时汇总",
+        "silent" => "静默归档",
+        other => other,
+    };
     let messages = vec![
         json!({
             "version": A2UI_PROTOCOL_VERSION,
@@ -184,7 +199,7 @@ pub fn build_rule_proposal_surface(
                 "path": "/",
                 "value": {
                     "title": format!("规则建议：{match_value}"),
-                    "detail": format!("匹配 {match_type} → 分类 {target_category_id}（{urgency}）"),
+                    "detail": format!("匹配 {match_type_cn} → 分类 {target_category_id}（{urgency_cn}）"),
                 }
             }
         }),
@@ -414,21 +429,15 @@ impl A2uiNormalizer {
         for (key, val) in raw {
             match key.as_str() {
                 "id" => {}
-                "child" => {
+                "child" | "trigger" | "content" => {
                     if let Some(child_obj) =
                         val.as_object().filter(|_| is_inline_component_obj(val))
                     {
                         let child_id =
                             self.flatten_node(child_obj, depth + 1)?;
-                        node.insert(
-                            "child".to_owned(),
-                            Value::String(child_id),
-                        );
+                        node.insert(key.clone(), Value::String(child_id));
                     } else if let Some(s) = val.as_str() {
-                        node.insert(
-                            "child".to_owned(),
-                            Value::String(s.to_owned()),
-                        );
+                        node.insert(key.clone(), Value::String(s.to_owned()));
                     } else {
                         node.insert(key.clone(), val.clone());
                     }
@@ -506,7 +515,7 @@ impl A2uiNormalizer {
                         node.insert(key.clone(), val.clone());
                     }
                 }
-                "tabItems" => {
+                "tabItems" | "tabs" => {
                     if let Some(items) = val.as_array() {
                         let mut next_items = Vec::with_capacity(items.len());
                         for item in items {
@@ -529,10 +538,7 @@ impl A2uiNormalizer {
                                 next_items.push(item.clone());
                             }
                         }
-                        node.insert(
-                            "tabItems".to_owned(),
-                            Value::Array(next_items),
-                        );
+                        node.insert(key.clone(), Value::Array(next_items));
                     } else {
                         node.insert(key.clone(), val.clone());
                     }
@@ -560,9 +566,13 @@ impl A2uiNormalizer {
                 .unwrap_or_else(|| normalize_raw_component_id(raw))
         };
         for comp in &mut self.flat {
-            if let Some(child_val) = comp.get("child").and_then(Value::as_str) {
-                let mapped = remap(child_val);
-                comp.insert("child".to_owned(), Value::String(mapped));
+            for ref_key in ["child", "trigger", "content"] {
+                if let Some(child_val) =
+                    comp.get(ref_key).and_then(Value::as_str)
+                {
+                    let mapped = remap(child_val);
+                    comp.insert(ref_key.to_owned(), Value::String(mapped));
+                }
             }
             if let Some(children_val) = comp.get_mut("children") {
                 if let Some(arr) = children_val.as_array_mut() {
@@ -579,16 +589,21 @@ impl A2uiNormalizer {
                     tpl.insert("componentId".to_owned(), Value::String(mapped));
                 }
             }
-            if let Some(items) =
-                comp.get_mut("tabItems").and_then(Value::as_array_mut)
-            {
-                for item in items {
-                    if let Some(obj) = item.as_object_mut()
-                        && let Some(s) =
-                            obj.get("child").and_then(Value::as_str)
-                    {
-                        let mapped = remap(s);
-                        obj.insert("child".to_owned(), Value::String(mapped));
+            for tab_key in ["tabItems", "tabs"] {
+                if let Some(items) =
+                    comp.get_mut(tab_key).and_then(Value::as_array_mut)
+                {
+                    for item in items {
+                        if let Some(obj) = item.as_object_mut()
+                            && let Some(s) =
+                                obj.get("child").and_then(Value::as_str)
+                        {
+                            let mapped = remap(s);
+                            obj.insert(
+                                "child".to_owned(),
+                                Value::String(mapped),
+                            );
+                        }
                     }
                 }
             }

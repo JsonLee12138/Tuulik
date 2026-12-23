@@ -20,6 +20,7 @@ import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
 import { RichTextPlugin } from "@lexical/react/LexicalRichTextPlugin";
 import { TabIndentationPlugin } from "@lexical/react/LexicalTabIndentationPlugin";
 import { $getRoot, type EditorState, type LexicalEditor } from "lexical";
+import { isImeComposingEvent } from "@/lib/ime";
 import { cn } from "@/lib/utils";
 import {
   EMAIL_EDITOR_THEME,
@@ -218,6 +219,10 @@ export const LexicalPromptEditor = memo(function LexicalPromptEditor({
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Enter" && isImeComposingEvent(event)) {
+      return;
+    }
+
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       onSubmitShortcutRef.current?.();

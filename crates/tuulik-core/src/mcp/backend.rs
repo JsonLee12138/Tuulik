@@ -14,7 +14,8 @@ use super::types::{
     McpHighRiskUnsubscribeRequest, McpListAccountsResponseDto,
     McpListCategoriesResponseDto, McpListPendingApprovalsRequest,
     McpListRulesRequest, McpMarkRuleRequest, McpSearchMessagesRequest,
-    McpToolError, McpTrashMessagesRequest, McpUpdateCategoryRequest,
+    McpSendEmailRequest, McpToolError, McpTrashMessagesRequest,
+    McpUpdateCategoryRequest,
 };
 use crate::approval::lookup_mcp_tool;
 use crate::cleanup::PlanCleanupRequest;
@@ -306,6 +307,17 @@ pub fn dispatch_storage_mcp_tool_with_gui(
             let req: McpHighRiskUnsubscribeRequest = parse_args(arguments)?;
             let res = storage
                 .mcp_queue_l3_unsubscribe_with_gui(
+                    &req,
+                    gui_session_available,
+                    ts,
+                )
+                .map_err(|e| McpToolError::from_core(&e))?;
+            to_json_value(&res)
+        }
+        "send_email" => {
+            let req: McpSendEmailRequest = parse_args(arguments)?;
+            let res = storage
+                .mcp_queue_l3_send_email_with_gui(
                     &req,
                     gui_session_available,
                     ts,

@@ -495,6 +495,29 @@ pub struct McpHighRiskUnsubscribeRequest {
     pub urgent_interactive: Option<bool>,
 }
 
+/// Request for L3 `send_email` (queued for desktop confirmation prior to SMTP
+/// delivery).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSendEmailRequest {
+    #[serde(default)]
+    pub account_id: Option<String>,
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub cc: Vec<String>,
+    #[serde(default)]
+    pub bcc: Vec<String>,
+    pub subject: String,
+    #[serde(default)]
+    pub body_text: Option<String>,
+    #[serde(default)]
+    pub body_html: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub urgent_interactive: Option<bool>,
+}
+
 /// Response for L3 queued operations in `JSO-392` / `JSO-393` (Batched Approval queue).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

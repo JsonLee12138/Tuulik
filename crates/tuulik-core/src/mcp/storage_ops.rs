@@ -22,7 +22,7 @@ use super::types::{
     McpMarkRuleResponseDto, McpPendingApprovalsResponseDto,
     McpQueuedApprovalResponseDto, McpReversibleCleanupResponseDto,
     McpRulesListResponseDto, McpSearchMessagesRequest,
-    McpSearchMessagesResponseDto, McpTrashMessagesRequest,
+    McpSearchMessagesResponseDto, McpSendEmailRequest, McpTrashMessagesRequest,
     McpUpdateCategoryRequest, ReversibleMessageSnapshot,
     UndoAuditActionResponseDto, UndoAuditStatus,
 };
@@ -33,7 +33,8 @@ use crate::cleanup::guard::{
 use crate::cleanup::outbox::{
     CategoryDeleteApprovalPayload, CategoryUpdateApprovalPayload,
     ExpungeCleanupApprovalPayload, McpHighRiskUnsubscribePayload,
-    compute_mutation_idempotency_key, enqueue_mutation_with_target_on_tx,
+    McpSendEmailApprovalPayload, compute_mutation_idempotency_key,
+    enqueue_mutation_with_target_on_tx,
 };
 use crate::cleanup::{CleanupAction, CleanupMessageErrorDto, MutationAction};
 use crate::domain::{
@@ -46,6 +47,15 @@ use crate::service::{
 };
 use crate::storage::{Storage, parse_db_enum};
 use crate::triage::{HardRuleMatchType, HardRuleSource, HardRuleSummaryDto};
+
+/// Outcome returned by [`Storage::execute_assistant_confirmed_cleanup`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssistantDirectCleanupOutcome {
+    pub affected_count: u32,
+    pub skipped_count: u32,
+    pub undo_token: Option<String>,
+    pub message_ids: Vec<String>,
+}
 
 const MAX_BODY_CHARS_MIN: usize = 256;
 const MAX_BODY_CHARS_DEFAULT: usize = 16_384;
@@ -324,6 +334,9 @@ impl Storage {
                 .to_string(),
                 now_secs,
             ],
+        )?;
+        let _ = crate::storage::mark_assistant_surface_undone_by_token_tx(
+            &tx, token, now_secs,
         )?;
         tx.commit()?;
 
@@ -746,6 +759,36 @@ impl Storage {
         req: &McpCreateCategoryRequest,
         now_secs: i64,
     ) -> Result<McpCategoryWriteResponseDto, CoreError> {
+        self.create_category_with_audit(
+            req,
+            "mcp_client",
+            "mcp.create_category",
+            now_secs,
+        )
+    }
+
+    /// Create a category directly after explicit user confirmation in the
+    /// assistant UI, keeping `undoToken` support.
+    pub fn assistant_create_category(
+        &mut self,
+        req: &McpCreateCategoryRequest,
+        now_secs: i64,
+    ) -> Result<McpCategoryWriteResponseDto, CoreError> {
+        self.create_category_with_audit(
+            req,
+            "user_assistant_confirm",
+            "category.create",
+            now_secs,
+        )
+    }
+
+    fn create_category_with_audit(
+        &mut self,
+        req: &McpCreateCategoryRequest,
+        actor: &str,
+        audit_action: &str,
+        now_secs: i64,
+    ) -> Result<McpCategoryWriteResponseDto, CoreError> {
         let name =
             validate_bounded_text("name", &req.name, MAX_CATEGORY_NAME_CHARS)?;
         let prompt = validate_bounded_text(
@@ -828,9 +871,10 @@ impl Storage {
             "defaultUrgency": req.default_urgency,
             "defaultMerge": default_merge,
         });
-        let (audit_id, undo_token) = insert_mcp_audit_on_tx(
+        let (audit_id, undo_token) = insert_audit_on_tx(
             &tx,
-            "mcp.create_category",
+            actor,
+            audit_action,
             1,
             &detail.to_string(),
             Some(&undo_payload),
@@ -925,9 +969,9 @@ impl Storage {
         let title = if let Some(ref renamed) = next_name
             && renamed != &current_name
         {
-            format!("Update category `{current_name}` -> `{renamed}` (MCP)")
+            format!("修改分类「{current_name}」为「{renamed}」")
         } else {
-            format!("Update category `{current_name}` (MCP)")
+            format!("修改分类「{current_name}」")
         };
 
         tx.execute(
@@ -1046,7 +1090,7 @@ impl Storage {
             })?;
         let urgent_prompted = gui_session_available;
         let title = format!(
-            "Delete category `{current_name}` (reassign to `{resolved_fallback}`)"
+            "删除分类「{current_name}」（归入「{resolved_fallback}」）"
         );
 
         tx.execute(
@@ -1120,6 +1164,36 @@ impl Storage {
     pub fn mcp_classify_messages(
         &mut self,
         req: &McpClassifyMessagesRequest,
+        now_secs: i64,
+    ) -> Result<McpClassifyMessagesResponseDto, CoreError> {
+        self.classify_messages_with_audit(
+            req,
+            "mcp_client",
+            "mcp.classify_messages",
+            now_secs,
+        )
+    }
+
+    /// Classify messages directly after explicit user confirmation in the
+    /// assistant UI, keeping `undoToken` support.
+    pub fn assistant_classify_messages(
+        &mut self,
+        req: &McpClassifyMessagesRequest,
+        now_secs: i64,
+    ) -> Result<McpClassifyMessagesResponseDto, CoreError> {
+        self.classify_messages_with_audit(
+            req,
+            "user_assistant_confirm",
+            "triage.classify_messages",
+            now_secs,
+        )
+    }
+
+    fn classify_messages_with_audit(
+        &mut self,
+        req: &McpClassifyMessagesRequest,
+        actor: &str,
+        audit_action: &str,
         now_secs: i64,
     ) -> Result<McpClassifyMessagesResponseDto, CoreError> {
         let deduped_ids = validate_message_id_batch(
@@ -1202,9 +1276,10 @@ impl Storage {
             "urgency": eff_urgency,
             "reason": req.reason,
         });
-        let (audit_id, undo_token) = insert_mcp_audit_on_tx(
+        let (audit_id, undo_token) = insert_audit_on_tx(
             &tx,
-            "mcp.classify_messages",
+            actor,
+            audit_action,
             affected_count,
             &detail.to_string(),
             Some(&undo_payload),
@@ -1226,6 +1301,39 @@ impl Storage {
     pub fn mcp_mark_rule(
         &mut self,
         req: &McpMarkRuleRequest,
+        now_secs: i64,
+    ) -> Result<McpMarkRuleResponseDto, CoreError> {
+        self.mark_rule_with_audit(
+            req,
+            HardRuleSource::McpClient,
+            "mcp_client",
+            "mcp.mark_rule",
+            now_secs,
+        )
+    }
+
+    /// Record a rule directly after explicit user confirmation in the
+    /// assistant UI (`source = 'user_mark'`), keeping `undoToken` support.
+    pub fn assistant_mark_rule(
+        &mut self,
+        req: &McpMarkRuleRequest,
+        now_secs: i64,
+    ) -> Result<McpMarkRuleResponseDto, CoreError> {
+        self.mark_rule_with_audit(
+            req,
+            HardRuleSource::UserMark,
+            "user_assistant_confirm",
+            "triage.mark_rule",
+            now_secs,
+        )
+    }
+
+    fn mark_rule_with_audit(
+        &mut self,
+        req: &McpMarkRuleRequest,
+        rule_source: HardRuleSource,
+        actor: &str,
+        audit_action: &str,
         now_secs: i64,
     ) -> Result<McpMarkRuleResponseDto, CoreError> {
         let match_val =
@@ -1319,7 +1427,10 @@ impl Storage {
 
         let mut superseded_rule_ids = Vec::new();
         for (rule_id, src, is_pinned) in matching_rows {
-            if is_pinned && src != HardRuleSource::McpClient.as_db_str() {
+            if rule_source == HardRuleSource::McpClient
+                && is_pinned
+                && src != HardRuleSource::McpClient.as_db_str()
+            {
                 return Err(CoreError::Conflict(format!(
                     "cannot overwrite user-pinned rule `{rule_id}` via mcp_client"
                 )));
@@ -1340,8 +1451,8 @@ impl Storage {
                 priority, hit_count, correction_count, enabled,
                 created_at, updated_at
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, 'mcp_client', ?7,
-                150, 0, 0, 1, ?8, ?8
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                150, 0, 0, 1, ?9, ?9
              )",
             params![
                 new_rule_id,
@@ -1350,6 +1461,7 @@ impl Storage {
                 clean_account_scope,
                 target_cat,
                 req.urgency_override.map(Urgency::as_str),
+                rule_source.as_db_str(),
                 i32::from(pinned),
                 now_secs,
             ],
@@ -1370,9 +1482,10 @@ impl Storage {
             "pinned": pinned,
             "supersededRuleIds": superseded_rule_ids,
         });
-        let (audit_id, undo_token) = insert_mcp_audit_on_tx(
+        let (audit_id, undo_token) = insert_audit_on_tx(
             &tx,
-            "mcp.mark_rule",
+            actor,
+            audit_action,
             1,
             &detail.to_string(),
             Some(&undo_payload),
@@ -1386,7 +1499,7 @@ impl Storage {
             match_value: normalized_match,
             target_category_id: target_cat.to_owned(),
             target_urgency: req.urgency_override,
-            source: HardRuleSource::McpClient,
+            source: rule_source,
             hit_count: 0,
             enabled: true,
             created_at: format_unix_rfc3339(now_secs),
@@ -1638,7 +1751,7 @@ impl Storage {
             params![
                 proposal_id,
                 ApprovalKind::HighRiskUnsubscribe.as_str(),
-                format!("Unsubscribe from `{from_email}`"),
+                format!("退订发件人 {from_email}"),
                 payload_json,
                 ApprovalStatus::PendingBatchReview.as_str(),
                 i32::from(urgent_prompted),
@@ -1699,6 +1812,488 @@ impl Storage {
         })
     }
 
+    /// Prepare an explicitly UI-confirmed assistant `send_email` request
+    /// without inserting into `approval_queue`.
+    pub fn prepare_direct_confirmed_send_email(
+        &self,
+        req: &McpSendEmailRequest,
+    ) -> Result<(crate::SendMailRequest, String), CoreError> {
+        let to = validate_email_recipient_list(&req.to, "to", true)?;
+        let cc = validate_email_recipient_list(&req.cc, "cc", false)?;
+        let bcc = validate_email_recipient_list(&req.bcc, "bcc", false)?;
+        let subject = validate_send_email_subject(&req.subject)?;
+        let body_text = req.body_text.clone().unwrap_or_default();
+        let raw_body_html = req.body_html.clone().unwrap_or_default();
+        let body_html = if crate::html_has_visible_content(&raw_body_html) {
+            raw_body_html
+        } else {
+            String::new()
+        };
+        if body_text.trim().is_empty() && body_html.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "at least one of bodyText or bodyHtml must be non-empty"
+                    .to_owned(),
+            ));
+        }
+
+        let (account_id, account_email) = resolve_send_email_account_conn(
+            &self.conn,
+            req.account_id.as_deref(),
+        )?;
+        Ok((
+            crate::SendMailRequest {
+                account_id,
+                to,
+                cc,
+                bcc,
+                subject,
+                body_text,
+                body_html,
+                draft_id: None,
+                attachments: Vec::new(),
+            },
+            account_email,
+        ))
+    }
+
+    /// Record the audit entry for an explicitly UI-confirmed `send_email`
+    /// execution (success or failure).
+    pub fn record_direct_confirmed_send_email_audit(
+        &self,
+        account_email: &str,
+        req: &crate::SendMailRequest,
+        outcome: Result<&crate::SendMailResponseDto, &str>,
+        now_secs: i64,
+    ) -> Result<String, CoreError> {
+        let audit_id = format!("aud-{}", Uuid::new_v4());
+        let recipient_count =
+            u32::try_from(req.to.len() + req.cc.len() + req.bcc.len())
+                .unwrap_or(u32::MAX);
+        let (action, detail_json) = match outcome {
+            Ok(resp) => (
+                "send_email",
+                serde_json::json!({
+                    "accountId": req.account_id,
+                    "accountEmail": account_email,
+                    "to": req.to,
+                    "subject": req.subject,
+                    "rfcMessageId": resp.rfc_message_id,
+                    "smtpResponse": resp.smtp_response,
+                    "confirmedInAssistantUi": true,
+                })
+                .to_string(),
+            ),
+            Err(err_msg) => (
+                "send_email:failed",
+                serde_json::json!({
+                    "accountId": req.account_id,
+                    "accountEmail": account_email,
+                    "to": req.to,
+                    "subject": req.subject,
+                    "error": err_msg,
+                    "confirmedInAssistantUi": true,
+                })
+                .to_string(),
+            ),
+        };
+        self.conn.execute(
+            "INSERT INTO audit_logs (
+                id, actor, action, affected_count, os_auth_verified,
+                detail_json, created_at
+             ) VALUES (?1, 'user_assistant_confirm', ?2, ?3, 0, ?4, ?5)",
+            params![audit_id, action, recipient_count, detail_json, now_secs],
+        )?;
+        Ok(audit_id)
+    }
+
+    /// Queue an outbound email proposal (`send_email`) into `approval_queue`
+    /// for desktop confirmation prior to SMTP delivery.
+    pub fn mcp_queue_l3_send_email_with_gui(
+        &mut self,
+        req: &McpSendEmailRequest,
+        gui_session_available: bool,
+        now_secs: i64,
+    ) -> Result<McpQueuedApprovalResponseDto, CoreError> {
+        let to = validate_email_recipient_list(&req.to, "to", true)?;
+        let cc = validate_email_recipient_list(&req.cc, "cc", false)?;
+        let bcc = validate_email_recipient_list(&req.bcc, "bcc", false)?;
+        let subject = validate_send_email_subject(&req.subject)?;
+        let body_text = req.body_text.clone().unwrap_or_default();
+        let raw_body_html = req.body_html.clone().unwrap_or_default();
+        let body_html = if crate::html_has_visible_content(&raw_body_html) {
+            raw_body_html
+        } else {
+            String::new()
+        };
+        if body_text.trim().is_empty() && body_html.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "at least one of bodyText or bodyHtml must be non-empty"
+                    .to_owned(),
+            ));
+        }
+
+        let tx = self.immediate_tx()?;
+        let (account_id, account_email) =
+            resolve_send_email_account_tx(&tx, req.account_id.as_deref())?;
+        let policy = crate::storage::get_approval_policy_on_conn(&tx)?;
+        let urgent_requested = req.urgent_interactive.unwrap_or(true);
+        let (urgent_prompted, downgraded_urgent, downgrade_reason) =
+            resolve_urgent_prompt_on_tx(
+                &tx,
+                urgent_requested,
+                gui_session_available,
+                &policy,
+                now_secs,
+            )?;
+
+        let total_recipients =
+            u32::try_from(to.len() + cc.len() + bcc.len()).unwrap_or(u32::MAX);
+        let first_to = to.first().map_or("", String::as_str);
+        let title = if total_recipients > 1 {
+            format!(
+                "发送邮件至 {first_to}（共 {total_recipients} 人）：{subject}"
+            )
+        } else {
+            format!("发送邮件至 {first_to}：{subject}")
+        };
+        let proposal_id = format!("prop-{}", Uuid::new_v4());
+        let scheduled_window = policy
+            .to_batched_policy()
+            .next_window_label(&format_local_hhmm(now_secs));
+        let expires_epoch = now_secs.saturating_add(
+            i64::try_from(policy.proposal_ttl_secs).unwrap_or(i64::MAX),
+        );
+        let created_rfc = format_unix_rfc3339(now_secs);
+        let payload_json =
+            serde_json::to_string(&McpSendEmailApprovalPayload {
+                account_id: account_id.clone(),
+                account_email: account_email.clone(),
+                to,
+                cc,
+                bcc,
+                subject: subject.clone(),
+                body_text,
+                body_html,
+                reason: req.reason.clone(),
+            })?;
+
+        tx.execute(
+            "INSERT INTO approval_queue (
+                id, kind, title, affected_count, source, payload_json,
+                status, urgent_interactive, created_at, scheduled_window,
+                expires_at
+             ) VALUES (?1, ?2, ?3, ?4, 'mcp_client', ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                proposal_id,
+                ApprovalKind::SendEmail.as_str(),
+                title,
+                i64::from(total_recipients),
+                payload_json,
+                ApprovalStatus::PendingBatchReview.as_str(),
+                i32::from(urgent_prompted),
+                created_rfc,
+                scheduled_window,
+                expires_epoch,
+            ],
+        )?;
+
+        let (audit_id, _) = insert_mcp_audit_on_tx(
+            &tx,
+            "mcp.send_email_queued",
+            total_recipients,
+            &serde_json::json!({
+                "proposalId": proposal_id,
+                "accountId": account_id,
+                "accountEmail": account_email,
+                "recipientCount": total_recipients,
+                "subject": subject,
+                "scheduledWindow": scheduled_window,
+                "expiresAt": expires_epoch,
+                "urgentReviewPrompted": urgent_prompted,
+                "downgradedUrgentInteractive": downgraded_urgent,
+                "downgradeReason": downgrade_reason,
+                "reason": req.reason,
+            })
+            .to_string(),
+            None,
+            now_secs,
+        )?;
+        tx.commit()?;
+
+        let (status, message) = if urgent_prompted {
+            (
+                "urgentReviewPrompted".to_owned(),
+                "outbound email queued and urgent desktop review wake emitted"
+                    .to_owned(),
+            )
+        } else {
+            (
+                "queuedForReview".to_owned(),
+                "outbound email queued in approval_queue for desktop confirmation"
+                    .to_owned(),
+            )
+        };
+
+        Ok(McpQueuedApprovalResponseDto {
+            queued: true,
+            status,
+            proposal_id: Some(proposal_id),
+            kind: ApprovalKind::SendEmail,
+            affected_count: total_recipients,
+            scheduled_window,
+            expires_at: Some(format_unix_rfc3339(expires_epoch)),
+            audit_id,
+            downgraded_urgent_interactive: downgraded_urgent,
+            downgrade_reason,
+            errors: Vec::new(),
+            message,
+        })
+    }
+
+    /// Validate an explicitly UI-confirmed assistant unsubscribe request
+    /// against `CleanupGuard` protections without enqueueing an approval.
+    pub fn prepare_direct_confirmed_unsubscribe(
+        &mut self,
+        message_id: &str,
+    ) -> Result<crate::cleanup::MessageUnsubscribeInfo, CoreError> {
+        let valid_id = validate_message_id(message_id)?;
+        let tx = self.conn.transaction()?;
+        let checks = evaluate_message_protections_tx(
+            &tx,
+            &[valid_id.to_owned()],
+            CleanupAction::Expunge,
+        )?;
+        let (eligible, errors) = partition_protection_checks(checks, true);
+        if eligible.is_empty() {
+            let reason = errors
+                .first()
+                .map_or("message excluded by CleanupGuard or not found", |e| {
+                    e.message.as_str()
+                });
+            return Err(CoreError::InvalidInput(reason.to_owned()));
+        }
+        drop(tx);
+        self.get_message_unsubscribe_info(valid_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("message `{valid_id}`")))
+    }
+
+    /// Execute `archive`, `trash`, or `expunge` directly after explicit user
+    /// confirmation in the assistant UI (zero `approval_queue` insert, strict
+    /// `CleanupGuard` + verified folder-scoped `remote_uid` enforcement).
+    pub fn execute_assistant_confirmed_cleanup(
+        &mut self,
+        message_ids: &[String],
+        action: CleanupAction,
+        reason: Option<&str>,
+        daemon_connected: bool,
+        now_secs: i64,
+    ) -> Result<AssistantDirectCleanupOutcome, CoreError> {
+        let max_batch = match action {
+            CleanupAction::Archive => MAX_MCP_ARCHIVE_BATCH,
+            CleanupAction::Trash | CleanupAction::Expunge => {
+                MAX_MCP_TRASH_BATCH
+            }
+        };
+        let deduped = validate_message_id_batch(message_ids, max_batch)?;
+
+        match action {
+            CleanupAction::Archive | CleanupAction::Trash => {
+                let (actor, audit_action) = match action {
+                    CleanupAction::Archive => {
+                        ("user_assistant_confirm", "cleanup.archive")
+                    }
+                    CleanupAction::Trash => {
+                        ("user_assistant_confirm", "cleanup.trash")
+                    }
+                    CleanupAction::Expunge => unreachable!(),
+                };
+                let res = self.reversible_cleanup_with_actor(
+                    &deduped,
+                    action,
+                    reason,
+                    daemon_connected,
+                    false,
+                    false,
+                    actor,
+                    audit_action,
+                    now_secs,
+                )?;
+                if res.affected_count == 0
+                    && let Some(first_err) = res.errors.first()
+                {
+                    return Err(CoreError::InvalidInput(
+                        first_err.message.clone(),
+                    ));
+                }
+                let error_ids: BTreeSet<&str> =
+                    res.errors.iter().map(|e| e.message_id.as_str()).collect();
+                let executed_ids: Vec<String> = deduped
+                    .into_iter()
+                    .filter(|id| !error_ids.contains(id.as_str()))
+                    .collect();
+                Ok(AssistantDirectCleanupOutcome {
+                    affected_count: res.affected_count,
+                    skipped_count: u32::try_from(error_ids.len())
+                        .unwrap_or(u32::MAX),
+                    undo_token: res.undo_token,
+                    message_ids: executed_ids,
+                })
+            }
+            CleanupAction::Expunge => {
+                let tx = self.immediate_tx()?;
+                let checks = evaluate_message_protections_tx(
+                    &tx,
+                    &deduped,
+                    CleanupAction::Expunge,
+                )?;
+                let (eligible, mut errors) =
+                    partition_protection_checks(checks, false);
+                if eligible.is_empty() {
+                    let msg = errors
+                        .first()
+                        .map_or("no eligible messages for expunge", |e| {
+                            e.message.as_str()
+                        });
+                    return Err(CoreError::InvalidInput(msg.to_owned()));
+                }
+
+                let mut by_account_folder: BTreeMap<
+                    (String, String),
+                    Vec<(String, u32)>,
+                > = BTreeMap::new();
+                for (
+                    msg_id,
+                    account_id,
+                    remote_folder,
+                    remote_uid,
+                    remote_uid_valid,
+                ) in eligible
+                {
+                    let folder = remote_folder.trim().to_owned();
+                    if !remote_uid_valid || remote_uid == 0 || folder.is_empty()
+                    {
+                        errors.push(CleanupMessageErrorDto {
+                            message_id: msg_id,
+                            message: "fail-closed: remote folder UID is pending sync; sync folder before expunging".to_owned(),
+                        });
+                    } else {
+                        by_account_folder
+                            .entry((account_id, folder))
+                            .or_default()
+                            .push((msg_id, remote_uid));
+                    }
+                }
+
+                if errors.iter().any(|e| {
+                    e.message.contains("remote folder UID is pending sync")
+                }) {
+                    return Err(CoreError::InvalidInput(
+                        "fail-closed: one or more messages lack a verified folder-scoped remote UID"
+                            .to_owned(),
+                    ));
+                }
+
+                let audit_id = format!("aud-{}", Uuid::new_v4());
+                let skipped_count =
+                    u32::try_from(errors.len()).unwrap_or(u32::MAX);
+                let mut affected_count = 0_u32;
+                let mut executed_ids = Vec::new();
+                let mut queued_mutation_ids = Vec::new();
+                for ((account_id, source_folder), mut pairs) in
+                    by_account_folder
+                {
+                    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                    let sorted_ids: Vec<String> =
+                        pairs.iter().map(|(id, _)| id.clone()).collect();
+                    let sorted_uids: Vec<u32> =
+                        pairs.iter().map(|(_, uid)| *uid).collect();
+                    let scope_tag = format!("assistant:{audit_id}");
+                    let idempotency_key = compute_mutation_idempotency_key(
+                        &scope_tag,
+                        &account_id,
+                        &source_folder,
+                        MutationAction::Expunge,
+                        &sorted_ids,
+                    );
+                    let (mut_id, _, was_inserted) =
+                        enqueue_mutation_with_target_on_tx(
+                            &tx,
+                            &idempotency_key,
+                            &account_id,
+                            &source_folder,
+                            None,
+                            MutationAction::Expunge,
+                            &serde_json::to_string(&sorted_ids)?,
+                            &serde_json::to_string(&sorted_uids)?,
+                            Some(&audit_id),
+                            now_secs,
+                        )?;
+                    if !was_inserted {
+                        continue;
+                    }
+                    queued_mutation_ids.push(mut_id);
+                    for msg_id in &sorted_ids {
+                        tx.execute(
+                            "UPDATE messages
+                             SET folder_role = 'expunged',
+                                 is_deleted_local = 1,
+                                 cleaned_at = COALESCE(cleaned_at, ?2)
+                             WHERE id = ?1",
+                            params![msg_id, now_secs],
+                        )?;
+                        tx.execute(
+                            "UPDATE analysis_records
+                             SET cleaned_at = COALESCE(cleaned_at, ?2)
+                             WHERE message_id = ?1",
+                            params![msg_id, now_secs],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO message_behaviors (
+                                id, message_id, action, created_at
+                             ) VALUES (?1, ?2, ?3, ?4)",
+                            params![
+                                format!("beh-{}", Uuid::new_v4()),
+                                msg_id,
+                                MessageBehaviorAction::Deleted.as_str(),
+                                now_secs,
+                            ],
+                        )?;
+                        executed_ids.push(msg_id.clone());
+                        affected_count = affected_count.saturating_add(1);
+                    }
+                }
+
+                tx.execute(
+                    "INSERT INTO audit_logs (
+                        id, actor, action, affected_count, os_auth_verified,
+                        detail_json, created_at, undo_token, undo_payload_json
+                     ) VALUES (?1, 'user_assistant_confirm', 'cleanup.expunge', ?2, 0, ?3, ?4, NULL, NULL)",
+                    params![
+                        audit_id,
+                        i64::from(affected_count),
+                        serde_json::json!({
+                            "action": "expunge",
+                            "affectedCount": affected_count,
+                            "skippedCount": skipped_count,
+                            "mutationIds": queued_mutation_ids,
+                            "reason": reason,
+                            "confirmedInAssistantUi": true,
+                        })
+                        .to_string(),
+                        now_secs,
+                    ],
+                )?;
+                tx.commit()?;
+                Ok(AssistantDirectCleanupOutcome {
+                    affected_count,
+                    skipped_count,
+                    undo_token: None,
+                    message_ids: executed_ids,
+                })
+            }
+        }
+    }
+
     fn mcp_reversible_cleanup_tx(
         &mut self,
         deduped_ids: &[String],
@@ -1708,13 +2303,55 @@ impl Storage {
         gui_session_available: bool,
         now_secs: i64,
     ) -> Result<McpReversibleCleanupResponseDto, CoreError> {
+        let audit_action = match action {
+            CleanupAction::Archive => "mcp.archive_messages",
+            CleanupAction::Trash => "mcp.trash_messages",
+            CleanupAction::Expunge => {
+                return Err(CoreError::InvalidInput(
+                    "expunge requires L3 approval queue".to_owned(),
+                ));
+            }
+        };
+        self.reversible_cleanup_with_actor(
+            deduped_ids,
+            action,
+            reason,
+            daemon_connected,
+            gui_session_available,
+            true,
+            "mcp_client",
+            audit_action,
+            now_secs,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared reversible cleanup helper keeps actor, audit action, and escalation explicit"
+    )]
+    fn reversible_cleanup_with_actor(
+        &mut self,
+        deduped_ids: &[String],
+        action: CleanupAction,
+        reason: Option<&str>,
+        daemon_connected: bool,
+        gui_session_available: bool,
+        auto_escalate: bool,
+        actor: &str,
+        audit_action: &str,
+        now_secs: i64,
+    ) -> Result<McpReversibleCleanupResponseDto, CoreError> {
         let policy = self.get_approval_policy()?;
         let tx = self.immediate_tx()?;
         let checks = evaluate_message_protections_tx(&tx, deduped_ids, action)?;
         let (eligible, mut errors) = partition_protection_checks(checks, false);
 
-        // Check `trash_messages` auto-escalation on eligible messages ONLY.
-        if action == CleanupAction::Trash && !eligible.is_empty() {
+        // Check `trash_messages` auto-escalation on eligible messages ONLY
+        // when called from external MCP (never for user-confirmed UI clicks).
+        if auto_escalate
+            && action == CleanupAction::Trash
+            && !eligible.is_empty()
+        {
             let mut distinct_categories = BTreeSet::new();
             let mut cat_stmt =
                 tx.prepare("SELECT category_id FROM messages WHERE id = ?1")?;
@@ -1768,18 +2405,16 @@ impl Storage {
             }
         }
 
-        let (mut_action, target_role, beh_action, audit_action) = match action {
+        let (mut_action, target_role, beh_action) = match action {
             CleanupAction::Archive => (
                 MutationAction::Archive,
                 "archive",
                 MessageBehaviorAction::Archived,
-                "mcp.archive_messages",
             ),
             CleanupAction::Trash => (
                 MutationAction::Trash,
                 "trash",
                 MessageBehaviorAction::Trashed,
-                "mcp.trash_messages",
             ),
             CleanupAction::Expunge => {
                 return Err(CoreError::InvalidInput(
@@ -1812,8 +2447,9 @@ impl Storage {
         }
 
         if by_account_folder.is_empty() {
-            let (audit_id, _) = insert_mcp_audit_on_tx(
+            let (audit_id, _) = insert_audit_on_tx(
                 &tx,
+                actor,
                 audit_action,
                 0,
                 &serde_json::json!({
@@ -1938,9 +2574,10 @@ impl Storage {
             "INSERT INTO audit_logs (
                 id, actor, action, affected_count, os_auth_verified,
                 detail_json, created_at, undo_token, undo_payload_json
-             ) VALUES (?1, 'mcp_client', ?2, ?3, 0, ?4, ?5, ?6, ?7)",
+             ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8)",
             params![
                 audit_id,
+                actor,
                 audit_action,
                 i64::from(affected_count),
                 detail_json,
@@ -2122,16 +2759,20 @@ fn enqueue_cleanup_approval_row_tx(
     let affected_count = u32::try_from(eligible_ids.len()).unwrap_or(u32::MAX);
     let title = match kind {
         ApprovalKind::ExpungeMessages => {
-            format!("Expunge {affected_count} message(s) (MCP)")
+            format!("彻底删除 {affected_count} 封邮件")
         }
-        ApprovalKind::BulkCrossCategoryDelete => {
-            format!(
-                "Bulk {} {} message(s) across categories (MCP)",
-                action.as_str(),
-                affected_count
-            )
-        }
-        _ => format!("High-risk action on {affected_count} message(s)"),
+        ApprovalKind::BulkCrossCategoryDelete => match action {
+            CleanupAction::Trash => {
+                format!("跨分类移入回收站（{affected_count} 封邮件）")
+            }
+            CleanupAction::Expunge => {
+                format!("跨分类彻底删除（{affected_count} 封邮件）")
+            }
+            CleanupAction::Archive => {
+                format!("跨分类归档（{affected_count} 封邮件）")
+            }
+        },
+        _ => format!("高危操作（{affected_count} 封邮件）"),
     };
 
     tx.execute(
@@ -2548,8 +3189,141 @@ fn capture_reversible_snapshot_tx(
     })
 }
 
+fn validate_email_recipient_list(
+    raw_list: &[String],
+    field: &str,
+    required: bool,
+) -> Result<Vec<String>, CoreError> {
+    let mut out = Vec::with_capacity(raw_list.len());
+    for raw in raw_list {
+        if raw.chars().any(char::is_control) {
+            return Err(CoreError::InvalidInput(format!(
+                "recipient in `{field}` contains forbidden control characters"
+            )));
+        }
+        let trimmed_raw = raw.trim();
+        let addr = extract_rfc5322_addr(trimmed_raw);
+        if addr.is_empty() {
+            return Err(CoreError::InvalidInput(format!(
+                "recipient in `{field}` must not be empty"
+            )));
+        }
+        let Some((local, domain)) = addr.split_once('@') else {
+            return Err(CoreError::InvalidInput(format!(
+                "invalid email address in `{field}`"
+            )));
+        };
+        if local.is_empty()
+            || domain.is_empty()
+            || !domain.contains('.')
+            || domain.contains('@')
+            || addr.chars().any(char::is_whitespace)
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "invalid email address in `{field}`"
+            )));
+        }
+        out.push(addr.to_owned());
+    }
+    if required && out.is_empty() {
+        return Err(CoreError::InvalidInput(format!(
+            "`{field}` must contain at least one recipient"
+        )));
+    }
+    Ok(out)
+}
+
+fn validate_send_email_subject(raw: &str) -> Result<String, CoreError> {
+    if raw.chars().any(char::is_control) {
+        return Err(CoreError::InvalidInput(
+            "email subject contains forbidden control characters".to_owned(),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "email subject must not be empty".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn extract_rfc5322_addr(trimmed: &str) -> &str {
+    if let Some(without_gt) = trimmed.strip_suffix('>')
+        && let Some((_, inside)) = without_gt.rsplit_once('<')
+        && !inside.contains('<')
+        && !inside.contains('>')
+    {
+        return inside.trim();
+    }
+    trimmed
+}
+
+fn resolve_send_email_account_conn(
+    conn: &rusqlite::Connection,
+    explicit_id: Option<&str>,
+) -> Result<(String, String), CoreError> {
+    if let Some(id) = explicit_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT id, email FROM accounts
+                 WHERE id = ?1 OR lower(email) = lower(?1)
+                 LIMIT 1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        return row
+            .ok_or_else(|| CoreError::NotFound(format!("account `{id}`")));
+    }
+    let mut stmt =
+        conn.prepare("SELECT id, email FROM accounts ORDER BY created_at ASC")?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    match rows.len() {
+        0 => Err(CoreError::NotFound(
+            "no mail account configured for send_email".to_owned(),
+        )),
+        1 => Ok(rows.into_iter().next().unwrap_or_default()),
+        _ => Err(CoreError::InvalidInput(
+            "multiple mail accounts configured; please specify `accountId`"
+                .to_owned(),
+        )),
+    }
+}
+
+fn resolve_send_email_account_tx(
+    tx: &Transaction<'_>,
+    explicit_id: Option<&str>,
+) -> Result<(String, String), CoreError> {
+    resolve_send_email_account_conn(tx, explicit_id)
+}
+
 fn insert_mcp_audit_on_tx(
     tx: &Transaction<'_>,
+    action: &str,
+    affected_count: u32,
+    detail_json: &str,
+    undo_payload: Option<&AuditUndoPayload>,
+    now_secs: i64,
+) -> Result<(String, Option<String>), CoreError> {
+    insert_audit_on_tx(
+        tx,
+        "mcp_client",
+        action,
+        affected_count,
+        detail_json,
+        undo_payload,
+        now_secs,
+    )
+}
+
+fn insert_audit_on_tx(
+    tx: &Transaction<'_>,
+    actor: &str,
     action: &str,
     affected_count: u32,
     detail_json: &str,
@@ -2568,9 +3342,10 @@ fn insert_mcp_audit_on_tx(
         "INSERT INTO audit_logs (
             id, actor, action, affected_count, os_auth_verified,
             detail_json, created_at, undo_token, undo_payload_json
-         ) VALUES (?1, 'mcp_client', ?2, ?3, 0, ?4, ?5, ?6, ?7)",
+         ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8)",
         params![
             audit_id,
+            actor,
             action,
             i64::from(affected_count),
             detail_json,

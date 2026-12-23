@@ -85,6 +85,27 @@ pub struct CategoryDeleteApprovalPayload {
     pub reason: Option<String>,
 }
 
+/// Payload persisted in `approval_queue.payload_json` for MCP `send_email`
+/// proposals requiring human confirmation prior to SMTP delivery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSendEmailApprovalPayload {
+    pub account_id: String,
+    pub account_email: String,
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub cc: Vec<String>,
+    #[serde(default)]
+    pub bcc: Vec<String>,
+    pub subject: String,
+    #[serde(default)]
+    pub body_text: String,
+    #[serde(default)]
+    pub body_html: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// Parameters for idempotently enqueuing one remote mutation batch.
 #[derive(Clone, Copy, Debug)]
 pub struct NewMutationBatch<'a> {
@@ -281,7 +302,7 @@ impl Storage {
                 params![
                     proposal_id,
                     ApprovalKind::ExpungeMessages.as_str(),
-                    format!("Expunge {} message(s)", eligible_ids.len()),
+                    format!("彻底删除 {} 封邮件", eligible_ids.len()),
                     i64::try_from(eligible_ids.len()).unwrap_or(i64::MAX),
                     ApprovalSource::BulkCleanup.as_str(),
                     payload_json,

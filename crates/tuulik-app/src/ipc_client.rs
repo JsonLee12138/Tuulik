@@ -260,6 +260,13 @@ pub trait DaemonBridge: Send + Sync + fmt::Debug {
     {
         Err("unsupported".to_owned())
     }
+    fn record_assistant_repair_lesson(
+        &self,
+        _req: &tuulik_core::RecordAssistantRepairLessonRequest,
+    ) -> Result<tuulik_core::RecordAssistantRepairLessonResponseDto, String>
+    {
+        Err("unsupported".to_owned())
+    }
     fn get_privacy_settings(
         &self,
     ) -> Result<tuulik_core::PrivacySettingsDto, String> {
@@ -1038,6 +1045,14 @@ impl DaemonBridge for LiveDaemonBridge {
     ) -> Result<tuulik_core::ExecuteAssistantA2uiActionResponseDto, String>
     {
         self.execute(|client| client.execute_assistant_a2ui_action(req))
+    }
+
+    fn record_assistant_repair_lesson(
+        &self,
+        req: &tuulik_core::RecordAssistantRepairLessonRequest,
+    ) -> Result<tuulik_core::RecordAssistantRepairLessonResponseDto, String>
+    {
+        self.execute(|client| client.record_assistant_repair_lesson(req))
     }
 
     fn get_privacy_settings(

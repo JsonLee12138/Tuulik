@@ -49,6 +49,7 @@ import {
 import { PromptInput } from "@/components/ai/prompt-input";
 import { Suggestion, Suggestions } from "@/components/ai/suggestion";
 import type {
+  A2uiSurfaceActionState,
   AssistantBlock,
   AssistantContextSnapshot,
   AssistantMessage,
@@ -59,7 +60,11 @@ import { useTuulikTransport } from "@/services/transport/context";
 import { A2uiSurfaceHost } from "./a2ui-surface-host";
 import type { AssistantComposeDraftPrefill } from "./a2ui-tuulik-catalog";
 import { AssistantMarkdown } from "./assistant-markdown";
-import { deriveAssistantRunStatus, type AssistantRunStatusSnapshot } from "./assistant-run-status";
+import {
+  deriveAssistantRunStatus,
+  formatAssistantToolLabel,
+  type AssistantRunStatusSnapshot,
+} from "./assistant-run-status";
 import { applyAssistantStreamEvent } from "./assistant-stream-reducer";
 
 interface SubmittedTurnSnapshot {
@@ -208,7 +213,7 @@ const ReasoningChainGroup = React.memo(function ReasoningChainGroup({
                     ? "error"
                     : "complete"
               }
-              label={step.title || step.name}
+              label={formatAssistantToolLabel(step.name, step.title)}
               description={step.summary ?? undefined}
               icon={
                 step.status === "running" ? (
@@ -1086,7 +1091,34 @@ export default function AssistantPanel({
     return list.filter((thr) => thr.title.toLowerCase().includes(q));
   }, [threadsQuery.data, historyQuery]);
 
+  const handleSurfaceActionStateChange = React.useCallback(
+    (messageId: string, surfaceId: string, nextState: A2uiSurfaceActionState) => {
+      setMessages((prev) => {
+        if (prev.length === 0) {
+          return prev;
+        }
+
+        return prev.map((msg) => {
+          if (msg.id !== messageId) {
+            return msg;
+          }
+
+          return {
+            ...msg,
+            blocks: msg.blocks.map((block) =>
+              block.type === "a2uiSurface" && block.surfaceId === surfaceId
+                ? { ...block, actionState: nextState }
+                : block,
+            ),
+          };
+        });
+      });
+    },
+    [],
+  );
+
   const renderGroupedBlocks = (
+    messageId: string,
     blocks: readonly AssistantBlock[],
     turnStatus: AssistantMessage["status"],
   ) =>
@@ -1100,15 +1132,27 @@ export default function AssistantPanel({
       }
 
       if (group.block.type === "a2uiSurface") {
+        const currentSurfaceId = group.block.surfaceId;
+
         return (
           <A2uiSurfaceHost
-            key={group.block.surfaceId}
-            surfaceId={group.block.surfaceId}
+            key={`${messageId}:${currentSurfaceId}`}
+            assistantMessageId={messageId}
+            surfaceId={currentSurfaceId}
             messages={group.block.messages}
+            initialActionState={group.block.actionState ?? null}
+            onActionStateChange={(nextState) =>
+              handleSurfaceActionStateChange(messageId, currentSurfaceId, nextState)
+            }
             maskOtpInDisplay={maskOtpInDisplay}
             onOpenMessage={onOpenMessage}
             onOpenComposeDraft={onOpenComposeDraft}
             onRenderInvalid={handleSurfaceInvalid}
+            onRequestAiRepair={(repairPrompt) => {
+              if (activeRunId === null) {
+                void sendPrompt(repairPrompt, false);
+              }
+            }}
           />
         );
       }
@@ -1308,7 +1352,7 @@ export default function AssistantPanel({
                             </div>
                           ) : (
                             <div className="space-y-2">
-                              {renderGroupedBlocks(m.blocks, m.status)}
+                              {renderGroupedBlocks(m.id, m.blocks, m.status)}
                               {(() => {
                                 const hasTextBlock = m.blocks.some(
                                   (b) => b.type === "text" && b.text.trim().length > 0,
@@ -1330,7 +1374,8 @@ export default function AssistantPanel({
                                   m.status === "completed" &&
                                   !hasTextBlock &&
                                   !m.contentText.trim() &&
-                                  allSurfacesInvalid
+                                  allSurfacesInvalid &&
+                                  surfaceBlocks.length === 0
                                 ) {
                                   return (
                                     <p className="text-xs text-muted-foreground">

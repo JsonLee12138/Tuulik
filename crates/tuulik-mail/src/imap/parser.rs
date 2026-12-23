@@ -70,7 +70,10 @@ pub fn parse_rfc5322_message(
     let references_header = extract_references_header(&msg);
     let received_at = msg.date().map_or(0, mail_parser::DateTime::to_timestamp);
 
-    let mut body_html = msg.body_html(0).map(std::borrow::Cow::into_owned);
+    let mut body_html = msg.html_bodies().find_map(|part| match &part.body {
+        mail_parser::PartType::Html(html) => Some(html.as_ref().to_owned()),
+        _ => None,
+    });
     let inlined_cids = if let Some(ref mut html) = body_html {
         inline_cid_images_in_html(&msg, html)
     } else {

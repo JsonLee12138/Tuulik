@@ -15,7 +15,8 @@ use super::guard::{MessageProtectionCheck, evaluate_message_protections_tx};
 use super::outbox::{
     CategoryDeleteApprovalPayload, CategoryUpdateApprovalPayload,
     ExpungeCleanupApprovalPayload, McpHighRiskUnsubscribePayload,
-    compute_mutation_idempotency_key, enqueue_mutation_on_tx,
+    McpSendEmailApprovalPayload, compute_mutation_idempotency_key,
+    enqueue_mutation_on_tx,
 };
 use crate::analytics::MessageBehaviorAction;
 use crate::distillation::DistillationApprovalPayload;
@@ -24,7 +25,8 @@ use crate::domain::{
     Urgency,
 };
 use crate::dto::{
-    ApprovalDecisionDto, DeleteCategoryRequest, UpdateCategoryRequest,
+    ApprovalDecisionDto, DeleteCategoryRequest, SendMailRequest,
+    SendMailResponseDto, UpdateCategoryRequest,
 };
 use crate::error::CoreError;
 use crate::service::format_unix_rfc3339;
@@ -36,7 +38,7 @@ use crate::storage::{ApprovalRecord, Storage};
 pub(crate) enum PreparedApprovalContext {
     ImmediateOutcome(BatchApprovalItemResultDto),
     NeedsExecution {
-        record: ApprovalRecord,
+        record: Box<ApprovalRecord>,
         decision: ApprovalDecisionDto,
     },
 }
@@ -55,6 +57,22 @@ pub struct PreparedMcpUnsubscribe {
 #[derive(Clone, Debug)]
 pub enum McpUnsubscribePrepareOutcome {
     Ready(Box<PreparedMcpUnsubscribe>),
+    ImmediateOutcome(BatchApprovalItemResultDto),
+}
+
+/// Prepared MCP `send_email` proposal ready to execute SMTP delivery outside
+/// the `SQLite` lock under `IpcDispatcher`'s per-`proposal_id` in-flight guard.
+#[derive(Clone, Debug)]
+pub struct PreparedMcpSendEmail {
+    pub record: ApprovalRecord,
+    pub request: SendMailRequest,
+    pub reviewer_note: Option<String>,
+}
+
+/// Outcome of preparing an MCP `send_email` decision.
+#[derive(Clone, Debug)]
+pub enum McpSendEmailPrepareOutcome {
+    Ready(Box<PreparedMcpSendEmail>),
     ImmediateOutcome(BatchApprovalItemResultDto),
 }
 
@@ -105,7 +123,7 @@ impl Storage {
         }
 
         Ok(PreparedApprovalContext::NeedsExecution {
-            record,
+            record: Box::new(record),
             decision: decision.clone(),
         })
     }
@@ -282,6 +300,254 @@ impl Storage {
                     &resolved_at,
                     &audit_id,
                 )
+            }
+            ApprovalKind::SendEmail => Ok(BatchApprovalItemResultDto {
+                proposal_id: record.summary.id.clone(),
+                status: BatchApprovalResultStatus::Failed,
+                os_auth_verified: false,
+                message: "fail-closed: MCP send_email requires daemon SendMailExecutor"
+                    .to_owned(),
+            }),
+        }
+    }
+
+    /// Return whether `proposal_id` is an MCP `send_email` proposal requiring
+    /// `IpcDispatcher`'s per-`proposal_id` in-flight guard and
+    /// `SendMailExecutor`.
+    pub fn is_mcp_send_email_proposal(
+        &self,
+        proposal_id: &str,
+    ) -> Result<bool, CoreError> {
+        let Some(record) = self.get_approval(proposal_id)? else {
+            return Ok(false);
+        };
+        Ok(record.summary.kind == ApprovalKind::SendEmail
+            && record.summary.source == ApprovalSource::McpClient)
+    }
+
+    /// Prepare an MCP `send_email` proposal for lock-free SMTP delivery,
+    /// expiring stale proposals first and validating status + account presence.
+    pub fn prepare_mcp_send_email_execution(
+        &mut self,
+        decision: &ApprovalDecisionDto,
+        now_secs: i64,
+    ) -> Result<McpSendEmailPrepareOutcome, CoreError> {
+        let _ = self.expire_stale_approvals(now_secs)?;
+        let Some(record) = self.get_approval(&decision.proposal_id)? else {
+            return Ok(McpSendEmailPrepareOutcome::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: decision.proposal_id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "approval proposal `{}` not found",
+                        decision.proposal_id
+                    ),
+                },
+            ));
+        };
+
+        if record.status != ApprovalStatus::PendingBatchReview {
+            return Ok(McpSendEmailPrepareOutcome::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: decision.proposal_id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "approval proposal `{}` is already resolved ({})",
+                        decision.proposal_id,
+                        record.status.as_str()
+                    ),
+                },
+            ));
+        }
+
+        if !decision.approved {
+            let outcome = self.reject_approval_item_atomic(
+                &record,
+                decision.reviewer_note.as_deref(),
+                now_secs,
+            )?;
+            return Ok(McpSendEmailPrepareOutcome::ImmediateOutcome(outcome));
+        }
+
+        if record.summary.kind != ApprovalKind::SendEmail
+            || record.summary.source != ApprovalSource::McpClient
+        {
+            return Ok(McpSendEmailPrepareOutcome::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id,
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: "fail-closed: proposal is not an MCP send_email"
+                        .to_owned(),
+                },
+            ));
+        }
+
+        let payload: McpSendEmailApprovalPayload = match serde_json::from_str(
+            &record.payload_json,
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                return Ok(McpSendEmailPrepareOutcome::ImmediateOutcome(
+                    BatchApprovalItemResultDto {
+                        proposal_id: record.summary.id,
+                        status: BatchApprovalResultStatus::Failed,
+                        os_auth_verified: false,
+                        message: format!(
+                            "fail-closed: invalid MCP send_email payload: {err}"
+                        ),
+                    },
+                ));
+            }
+        };
+
+        let account_exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM accounts WHERE id = ?1",
+                params![payload.account_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if account_exists.is_none() {
+            return Ok(McpSendEmailPrepareOutcome::ImmediateOutcome(
+                BatchApprovalItemResultDto {
+                    proposal_id: record.summary.id,
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: format!(
+                        "fail-closed: sending account `{}` not found",
+                        payload.account_id
+                    ),
+                },
+            ));
+        }
+
+        let request = SendMailRequest {
+            account_id: payload.account_id,
+            to: payload.to,
+            cc: payload.cc,
+            bcc: payload.bcc,
+            subject: payload.subject,
+            body_html: payload.body_html,
+            body_text: payload.body_text,
+            attachments: Vec::new(),
+            draft_id: None,
+        };
+
+        Ok(McpSendEmailPrepareOutcome::Ready(Box::new(
+            PreparedMcpSendEmail {
+                record,
+                request,
+                reviewer_note: decision.reviewer_note.clone(),
+            },
+        )))
+    }
+
+    /// Atomically persist the terminal state (or fail-closed error audit) of
+    /// an MCP `send_email` execution via a CAS `WHERE id = ?1 AND status =
+    /// 'pending_batch_review'` update.
+    pub fn finalize_mcp_send_email_execution(
+        &mut self,
+        prepared: &PreparedMcpSendEmail,
+        outcome: Result<&SendMailResponseDto, &str>,
+        now_secs: i64,
+    ) -> Result<BatchApprovalItemResultDto, CoreError> {
+        let proposal_id = &prepared.record.summary.id;
+        let resolved_at = format_unix_rfc3339(now_secs);
+        let audit_id = Uuid::new_v4().to_string();
+        let tx = self.immediate_tx()?;
+
+        match outcome {
+            Ok(resp) => {
+                let affected = tx.execute(
+                    "UPDATE approval_queue
+                     SET status = ?2, resolved_at = ?3, reviewer_note = ?4
+                     WHERE id = ?1 AND status = ?5",
+                    params![
+                        proposal_id,
+                        ApprovalStatus::Executed.as_str(),
+                        resolved_at,
+                        prepared.reviewer_note.as_deref(),
+                        ApprovalStatus::PendingBatchReview.as_str(),
+                    ],
+                )?;
+                if affected == 0 {
+                    return Ok(BatchApprovalItemResultDto {
+                        proposal_id: proposal_id.clone(),
+                        status: BatchApprovalResultStatus::Failed,
+                        os_auth_verified: false,
+                        message: format!(
+                            "approval proposal `{proposal_id}` is already resolved"
+                        ),
+                    });
+                }
+                let rcpt_count = i64::try_from(
+                    prepared.request.to.len()
+                        + prepared.request.cc.len()
+                        + prepared.request.bcc.len(),
+                )
+                .unwrap_or(0);
+                tx.execute(
+                    "INSERT INTO audit_logs (
+                        id, actor, action, affected_count, os_auth_verified,
+                        detail_json, created_at
+                     ) VALUES (?1, 'gui_user', ?2, ?3, 0, ?4, ?5)",
+                    params![
+                        audit_id,
+                        ApprovalKind::SendEmail.as_str(),
+                        rcpt_count,
+                        serde_json::json!({
+                            "proposalId": proposal_id,
+                            "accountId": prepared.request.account_id,
+                            "rfcMessageId": resp.rfc_message_id,
+                            "smtpResponse": resp.smtp_response,
+                            "recipientCount": rcpt_count,
+                            "subject": prepared.request.subject,
+                            "status": ApprovalStatus::Executed.as_str(),
+                            "reviewerNote": prepared.reviewer_note,
+                        })
+                        .to_string(),
+                        now_secs,
+                    ],
+                )?;
+                tx.commit()?;
+                Ok(BatchApprovalItemResultDto {
+                    proposal_id: proposal_id.clone(),
+                    status: BatchApprovalResultStatus::Executed,
+                    os_auth_verified: false,
+                    message: format!("email sent ({})", resp.rfc_message_id),
+                })
+            }
+            Err(err_msg) => {
+                tx.execute(
+                    "INSERT INTO audit_logs (
+                        id, actor, action, affected_count, os_auth_verified,
+                        detail_json, created_at
+                     ) VALUES (?1, 'gui_user', 'send_email:failed', 0, 0, ?2, ?3)",
+                    params![
+                        audit_id,
+                        serde_json::json!({
+                            "proposalId": proposal_id,
+                            "accountId": prepared.request.account_id,
+                            "subject": prepared.request.subject,
+                            "status": ApprovalStatus::PendingBatchReview.as_str(),
+                            "error": err_msg,
+                            "reviewerNote": prepared.reviewer_note,
+                        })
+                        .to_string(),
+                        now_secs,
+                    ],
+                )?;
+                tx.commit()?;
+                Ok(BatchApprovalItemResultDto {
+                    proposal_id: proposal_id.clone(),
+                    status: BatchApprovalResultStatus::Failed,
+                    os_auth_verified: false,
+                    message: err_msg.to_owned(),
+                })
             }
         }
     }

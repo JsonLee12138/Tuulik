@@ -2495,3 +2495,84 @@ fn embedded_bridge_reset_message_cache_clears_checkpoints_preserving_absent() {
             .is_some()
     );
 }
+
+#[test]
+fn tc_003_dedicated_approval_window_lifecycle_and_activation_order() {
+    use crate::lifecycle::{
+        APPROVAL_WINDOW_LABEL, StartupWindowPlan, startup_window_plan,
+    };
+
+    assert_eq!(APPROVAL_WINDOW_LABEL, "approval-review");
+    assert_eq!(
+        startup_window_plan(true),
+        StartupWindowPlan::ApprovalWindowOnly
+    );
+    assert_eq!(startup_window_plan(false), StartupWindowPlan::MainWindow);
+
+    let controller =
+        WindowLifecycleController::new_with_main_open(true, true, false);
+    assert!(!controller.snapshot().main_window_open);
+    assert_eq!(
+        controller.on_open_approval_window(false),
+        OpenWindowAction::RecreateWebView
+    );
+    assert_eq!(
+        controller.on_open_approval_window(true),
+        OpenWindowAction::FocusExisting
+    );
+    assert_eq!(
+        controller.on_close_requested(APPROVAL_WINDOW_LABEL),
+        CloseDecision::AllowClose
+    );
+    assert_eq!(
+        controller.on_exit_requested(None),
+        ExitDecision::PreventExitStayInTray
+    );
+    assert!(!controller.snapshot().main_window_open);
+
+    let trace = std::cell::RefCell::new(Vec::new());
+    crate::notifications::run_activation_sequence(
+        || {
+            trace.borrow_mut().push("ensure_approval");
+            Some("approval-window")
+        },
+        || trace.borrow_mut().push("activate_app"),
+        |_| trace.borrow_mut().push("focus_approval"),
+        || trace.borrow_mut().push("emit"),
+    );
+    assert_eq!(
+        trace.into_inner(),
+        vec!["ensure_approval", "activate_app", "focus_approval", "emit"]
+    );
+}
+
+/// [TC-010][HOLDOUT] (c) Cold `--confirm-cleanup` closing `approval-review`
+/// stays resident in tray with `main_window_open == false`, and a subsequent
+/// tray click recreates `main` (flipping `main_window_open` only after build).
+#[test]
+fn tc_010_holdout_confirm_cleanup_close_keeps_tray_and_recreates_main() {
+    use crate::lifecycle::APPROVAL_WINDOW_LABEL;
+
+    let controller =
+        WindowLifecycleController::new_with_main_open(true, true, false);
+    assert!(!controller.snapshot().main_window_open);
+
+    assert_eq!(
+        controller.on_close_requested(APPROVAL_WINDOW_LABEL),
+        CloseDecision::AllowClose
+    );
+    assert_eq!(
+        controller.on_exit_requested(None),
+        ExitDecision::PreventExitStayInTray
+    );
+    assert!(!controller.snapshot().main_window_open);
+
+    assert_eq!(
+        controller.on_open_main_window(false),
+        OpenWindowAction::RecreateWebView
+    );
+    assert!(!controller.snapshot().main_window_open);
+
+    controller.mark_main_window_opened();
+    assert!(controller.snapshot().main_window_open);
+}

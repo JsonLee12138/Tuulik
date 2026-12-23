@@ -6,6 +6,7 @@ import { Input as InputPrimitive } from "@base-ui/react/input";
 import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimatedIcon } from "@/hooks/use-animated-icon";
+import { createImeCompositionHandlers } from "@/lib/ime";
 import { cn, isFunction } from "@/lib/utils";
 
 const NON_CLEARABLE_TYPES = new Set([
@@ -49,6 +50,9 @@ function Input({
   disabled,
   readOnly,
   onChange,
+  onCompositionStart,
+  onCompositionEnd,
+  onKeyDown,
   clearable = false,
   onClear,
   clearIcon,
@@ -56,6 +60,13 @@ function Input({
   ...restProps
 }: InputProps) {
   const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const isComposingRef = React.useRef(false);
+  const imeHandlers = createImeCompositionHandlers<HTMLInputElement>({
+    isComposingRef,
+    onCompositionStart,
+    onCompositionEnd,
+    onKeyDown,
+  });
 
   const passwordIcon = useAnimatedIcon({
     initial: false,
@@ -146,6 +157,9 @@ function Input({
         readOnly={readOnly}
         onChange={onChange}
         {...restProps}
+        onCompositionStart={imeHandlers.onCompositionStart}
+        onCompositionEnd={imeHandlers.onCompositionEnd}
+        onKeyDown={imeHandlers.onKeyDown}
       />
     );
   }
@@ -218,6 +232,9 @@ function Input({
         readOnly={readOnly}
         onChange={handleChange}
         {...restProps}
+        onCompositionStart={imeHandlers.onCompositionStart}
+        onCompositionEnd={imeHandlers.onCompositionEnd}
+        onKeyDown={imeHandlers.onKeyDown}
       />
       {(showClear || showPasswordToggle) && (
         <div data-slot="input-actions" className="flex shrink-0 items-center gap-1 pr-2">

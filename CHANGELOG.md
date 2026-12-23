@@ -2,6 +2,29 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.4.1-beta.1] - 2026-12-23
+
+### Features
+
+- Add MCP `send_email` tool with ADR-002 L3 human approval and lock-free SMTP dispatch.
+- Add persisted A2UI card action state (`actionState` / `alreadyExecuted`) with backend idempotency, atomic undo rollback in `BEGIN IMMEDIATE` transactions, terminal action-button hiding, and `/_tuulik` data model projection.
+- Add shared `ActionConfirmPreview`, direct A2UI `ActionConfirm` execution (`confirmedInUi: true`), tolerant `send_email` parameter normalization, and inline `AI 修复` repair flow for failed/unsupported A2UI components (PII-scrubbed Sentry reporting, local `audit_logs` lessons, and automatic repair turn).
+- Add dedicated `approval-review` window with direct native RPCs, unified `--read-only` MCP handling via `ai-dock`, and cross-window `tuulik://approvals-resolved` sync to refresh the main StatusBar badge and tray tooltip immediately.
+- Add IME composition `Enter` guards in `Input` / `Textarea` (including macOS WKWebView `keyCode === 229` and same-tick `compositionend` races).
+- Relax A2UI v1.0 catalog validation, add basic view components (`a2ui-basic-views.tsx`), and remove default `max_output_tokens` caps for assistant and translation calls.
+
+### Fixes
+
+- Remove the duplicate top-right "关闭窗口" button in the dedicated `approval-review` window (relying on native OS window controls).
+- Fix main window StatusBar `待审批` badge staying stale after resolving approvals in the standalone `approval-review` window.
+- Handle permanently deleted (expunged) selected messages gracefully in the reading pane: stop retrying not-found reads, fall back to the first remaining message, or display an empty state when no messages remain.
+- Fix empty `<p></p>` HTML MIME generation on send (`build_compose_rfc5322`) and add visible-content HTML fallback (`html_has_visible_content`) on read so empty-shell HTML renders as plain text.
+- Fix macOS 27 release bundle failure (`error[E0463]: can't find crate for zerofrom_derive`) by setting `CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=none` in `xtask/src/bundle.rs`.
+
+### Improvements
+
+- Publish `site/releases.json` to Cloudflare R2 on release and schedule (`e7d335f`).
+
 ## [1.4.0] - 2026-12-22
 
 ### Features

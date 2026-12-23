@@ -784,6 +784,7 @@ fn tc_017_openbot_four_layer_context_prompt() {
         accounts_summary: &accounts,
         active_user_profile_prompt: Some("Prefers concise bullet points."),
         global_preference_prompt: "Always respond in Chinese.",
+        repair_lessons: &[],
         attach_current_context: true,
         workspace_snapshot: Some(&snapshot),
         current_email_context_redacted: Some("Body with [[OTP:msg-ctx-1]]"),
@@ -804,6 +805,7 @@ fn tc_017_openbot_four_layer_context_prompt() {
         accounts_summary: &accounts,
         active_user_profile_prompt: Some("Prefers concise bullet points."),
         global_preference_prompt: "",
+        repair_lessons: &[],
         attach_current_context: false,
         workspace_snapshot: Some(&snapshot),
         current_email_context_redacted: Some("Body with [[OTP:msg-ctx-1]]"),
@@ -1737,6 +1739,7 @@ fn assistant_prompt_includes_a2ui_v1_guidance_and_validates_tuulik_catalog() {
         accounts_summary: &[],
         active_user_profile_prompt: None,
         global_preference_prompt: "",
+        repair_lessons: &[],
         attach_current_context: false,
         workspace_snapshot: None,
         current_email_context_redacted: None,
@@ -1867,4 +1870,392 @@ fn a2ui_normalizer_flattens_nested_trees_preserves_templates_and_business_ids()
             .expect("privacy")
             .diagnostics_enabled
     );
+}
+
+/// [TC-010] Assistant system prompt documents Text/Button v1.0 shapes,
+/// prefers `ActionConfirm`, and lists `send_email` in allowed actions.
+#[test]
+fn tc_010_assistant_prompt_documents_a2ui_text_button_and_send_email() {
+    let assembled = tuulik_core::build_assistant_context_prompt(
+        &tuulik_core::AssistantContextInput {
+            user_prompt: "帮我处理这封邮件",
+            ..tuulik_core::AssistantContextInput::default()
+        },
+    );
+    let sys = &assembled.system_prompt;
+    assert!(sys.contains("h1"), "system prompt should mention h1");
+    assert!(sys.contains("h3"), "system prompt should mention h3");
+    assert!(sys.contains("body"), "system prompt should mention body");
+    assert!(
+        sys.contains("caption"),
+        "system prompt should mention caption"
+    );
+    assert!(
+        sys.contains("Markdown"),
+        "system prompt should document Markdown support inside Text"
+    );
+    assert!(
+        sys.contains("\"event\""),
+        "system prompt should document Button action event object"
+    );
+    assert!(
+        sys.contains("ActionConfirm"),
+        "system prompt should guide toward ActionConfirm"
+    );
+    assert!(
+        sys.contains("send_email"),
+        "system prompt should list send_email in allowed actionName"
+    );
+}
+
+/// [TC-009] Deterministic surface builders pass `validate_a2ui_messages` with
+/// `"variant": "h3"` intact, and inline `Tabs.tabs[*].child` flattens cleanly.
+#[test]
+fn tc_009_deterministic_surfaces_preserve_h3_and_tabs_flatten_inline_child() {
+    let cleanup = tuulik_core::build_cleanup_plan_surface(
+        "surf_cleanup_1",
+        "清理订阅邮件",
+        2,
+        "trash",
+        &["m-1".to_owned(), "m-2".to_owned()],
+    );
+    let rule = tuulik_core::build_rule_proposal_surface(
+        "surf_rule_1",
+        "domain",
+        "acme.com",
+        "finance",
+        "digest",
+    );
+    let search = tuulik_core::build_search_results_surface(
+        "surf_search_1",
+        "账单",
+        &[(
+            "m-1".to_owned(),
+            "四月账单".to_owned(),
+            "a@b.com".to_owned(),
+        )],
+    );
+
+    for payload in [cleanup, rule, search] {
+        let validated = tuulik_core::validate_a2ui_messages(&payload.messages)
+            .expect("deterministic surface must validate");
+        let comps = validated
+            .iter()
+            .find_map(|m| {
+                m.get("updateComponents")
+                    .and_then(|u| u.get("components"))
+                    .and_then(serde_json::Value::as_array)
+            })
+            .expect("components");
+        assert!(
+            comps
+                .iter()
+                .any(|c| c["component"] == "Text" && c["variant"] == "h3"),
+            "surface `{}` must preserve variant=h3 on heading Text",
+            payload.surface_id
+        );
+    }
+
+    let tabs_surface = vec![
+        serde_json::json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "surf_tabs_1",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            }
+        }),
+        serde_json::json!({
+            "version": "1.0",
+            "updateComponents": {
+                "surfaceId": "surf_tabs_1",
+                "components": [{
+                    "id": "root",
+                    "component": "Tabs",
+                    "tabs": [{
+                        "title": "概览",
+                        "child": { "component": "Text", "text": "Tab body" }
+                    }]
+                }]
+            }
+        }),
+    ];
+    let validated_tabs = tuulik_core::validate_a2ui_messages(&tabs_surface)
+        .expect("Tabs inline child must flatten and validate");
+    let comps = validated_tabs[1]["updateComponents"]["components"]
+        .as_array()
+        .expect("components");
+    let root = comps.iter().find(|c| c["id"] == "root").expect("root");
+    let child_id = root["tabs"][0]["child"]
+        .as_str()
+        .expect("inline Tabs.tabs[*].child must flatten to string ID");
+    assert!(
+        comps.iter().any(|c| c["id"].as_str() == Some(child_id)),
+        "flattened child ID `{child_id}` must exist in components"
+    );
+}
+
+/// [TC-014] Rust A2UI allowlist accepts `DateTimeInput`, `Slider`, `Modal`
+/// (flattening inline `trigger`/`content`) and rejects unsafe/media components.
+#[test]
+fn tc_014_a2ui_allowlist_syncs_safe_components_and_flattens_modal() {
+    let valid_surface = vec![
+        serde_json::json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "surf_tc_014",
+                "catalogId": "https://tuulik.app/a2ui/v1/catalog.json",
+            }
+        }),
+        serde_json::json!({
+            "version": "1.0",
+            "updateComponents": {
+                "surfaceId": "surf_tc_014",
+                "components": [
+                    {
+                        "id": "root",
+                        "component": "Column",
+                        "children": ["dt_1", "sl_1", "modal_1"]
+                    },
+                    { "id": "dt_1", "component": "DateTimeInput", "label": "时间" },
+                    { "id": "sl_1", "component": "Slider", "label": "阈值", "max": 100 },
+                    {
+                        "id": "modal_1",
+                        "component": "Modal",
+                        "trigger": { "component": "Button", "label": "打开" },
+                        "content": { "component": "Text", "text": "详情" }
+                    }
+                ]
+            }
+        }),
+    ];
+    let validated = tuulik_core::validate_a2ui_messages(&valid_surface)
+        .expect("DateTimeInput/Slider/Modal must be accepted");
+    let comps = validated[1]["updateComponents"]["components"]
+        .as_array()
+        .expect("components");
+    let modal = comps
+        .iter()
+        .find(|c| c["id"] == "modal_1")
+        .expect("modal_1");
+    let trigger_id = modal["trigger"]
+        .as_str()
+        .expect("inline Modal.trigger must flatten to string ID");
+    let content_id = modal["content"]
+        .as_str()
+        .expect("inline Modal.content must flatten to string ID");
+    assert!(comps.iter().any(|c| c["id"].as_str() == Some(trigger_id)));
+    assert!(comps.iter().any(|c| c["id"].as_str() == Some(content_id)));
+
+    for disallowed in
+        ["Html", "Image", "Video", "AudioPlayer", "Script", "Iframe"]
+    {
+        let bad = vec![
+            serde_json::json!({
+                "version": "1.0",
+                "createSurface": {
+                    "surfaceId": "surf_bad_14",
+                    "catalogId": "https://tuulik.app/a2ui/v1/catalog.json",
+                }
+            }),
+            serde_json::json!({
+                "version": "1.0",
+                "updateComponents": {
+                    "surfaceId": "surf_bad_14",
+                    "components": [{ "id": "root", "component": disallowed }]
+                }
+            }),
+        ];
+        assert!(
+            tuulik_core::validate_a2ui_messages(&bad).is_err(),
+            "component `{disallowed}` must be rejected"
+        );
+    }
+}
+
+/// [TC-007] Local repair lessons persist to `audit_logs`, inject into
+/// assistant system prompt, and surface in monthly distillation context.
+#[test]
+fn tc_007_repair_lessons_persist_inject_prompt_and_feed_monthly_context() {
+    let svc = test_service();
+    let res = svc
+        .record_assistant_repair_lesson(
+            &tuulik_core::RecordAssistantRepairLessonRequest {
+                kind: "unsupported_component".to_owned(),
+                target: "Html".to_owned(),
+                error_code: Some("a2ui.validation_rejected".to_owned()),
+                lesson:
+                    "Do not emit Html component; use Markdown Text instead."
+                        .to_owned(),
+            },
+        )
+        .expect("record lesson");
+    assert!(res.stored);
+
+    let lessons = svc
+        .list_recent_assistant_repair_lessons(5)
+        .expect("list lessons");
+    assert_eq!(lessons.len(), 1);
+    assert!(lessons[0].contains("[Html]"));
+
+    let logs = svc
+        .list_audit_logs(&tuulik_core::ListAuditLogsRequest {
+            action: Some("assistant.a2ui_repair_lesson".to_owned()),
+            ..tuulik_core::ListAuditLogsRequest::default()
+        })
+        .expect("audit logs");
+    assert_eq!(logs.items.len(), 1);
+    assert_eq!(logs.items[0].actor, "user_assistant_repair");
+
+    let assembled = build_assistant_context_prompt(&AssistantContextInput {
+        repair_lessons: &lessons,
+        user_prompt: "帮我整理邮件",
+        ..AssistantContextInput::default()
+    });
+    assert!(
+        assembled
+            .system_prompt
+            .contains("<assistant_repair_lessons>")
+    );
+    assert!(assembled.system_prompt.contains("[Html]"));
+
+    // Seed 30 distinct analyzed messages so monthly distillation clears its
+    // cold-start guard and includes the persisted repair lesson.
+    let now_secs = 1_760_000_000;
+    let mut seed_msgs = Vec::with_capacity(30);
+    for i in 0..30_i64 {
+        seed_msgs.push(make_msg(
+            &format!("m-{i}"),
+            "acc-m",
+            i + 1,
+            &format!("t-{i}"),
+            None,
+            None,
+            None,
+            "updates@example.com",
+            &format!("Digest {i}"),
+            "body text",
+            None,
+            Some(FolderRole::Inbox),
+            "work",
+            Urgency::Digest,
+            false,
+            false,
+            now_secs - 3_600,
+        ));
+    }
+    let tmp_dir = std::env::temp_dir()
+        .join(format!("tuulik-tc007-monthly-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("temp dir");
+    let db_path = tmp_dir.join("tuulik.db");
+    {
+        let st = Storage::open(&db_path).expect("open db");
+        let tmp_svc = TuulikService::new(
+            st,
+            PlatformAdapters::headless_default(),
+            BatchedApprovalPolicy::default(),
+            ServiceRuntimeInfo::default(),
+        );
+        seed_account(&tmp_svc, "acc-m", "me@example.com", "gmail");
+        tmp_svc
+            .record_assistant_repair_lesson(
+                &tuulik_core::RecordAssistantRepairLessonRequest {
+                    kind: "unsupported_component".to_owned(),
+                    target: "Html".to_owned(),
+                    error_code: Some("a2ui.validation_rejected".to_owned()),
+                    lesson:
+                        "Do not emit Html component; use Markdown Text instead."
+                            .to_owned(),
+                },
+            )
+            .expect("record lesson");
+        drop(tmp_svc);
+
+        let st = Storage::open(&db_path).expect("reopen db");
+        for (idx, msg) in seed_msgs.iter().enumerate() {
+            st.upsert_message_record(msg).expect("upsert msg");
+            st.record_analysis_entry(&tuulik_core::RichAnalysisRecord {
+                id: format!("ar-{idx}"),
+                message_id: msg.id.clone(),
+                account_id: "acc-m".to_owned(),
+                from_email: "updates@example.com".to_owned(),
+                from_domain: "example.com".to_owned(),
+                list_id: None,
+                subject_fingerprint: "digest".to_owned(),
+                source: TriageSource::L0Rule,
+                rule_id: None,
+                model_id: None,
+                predicted_category: "work".to_owned(),
+                predicted_urgency: Urgency::Digest,
+                confidence: 0.9,
+                was_corrected: false,
+                corrected_category: None,
+                corrected_urgency: None,
+                latency_ms: 5,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                opened_at: None,
+                cleaned_at: None,
+                created_at: now_secs - 3_600,
+            })
+            .expect("record analysis");
+        }
+        let ctx = st
+            .collect_monthly_profile_context(now_secs)
+            .expect("collect monthly")
+            .expect("enough messages");
+        assert!(
+            ctx.repair_lessons.iter().any(|l| l.contains("[Html]")),
+            "monthly context must include repair lesson: {:?}",
+            ctx.repair_lessons
+        );
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+/// [TC-008] Repair lessons reject empty input, scrub control chars/emails/OTP
+/// codes, and deduplicate repeated entries.
+#[test]
+fn tc_008_repair_lessons_scrub_pii_reject_empty_and_dedup() {
+    let svc = test_service();
+    assert!(
+        svc.record_assistant_repair_lesson(
+            &tuulik_core::RecordAssistantRepairLessonRequest {
+                kind: "action_failed".to_owned(),
+                target: "   ".to_owned(),
+                error_code: None,
+                lesson: "some lesson".to_owned(),
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        svc.record_assistant_repair_lesson(
+            &tuulik_core::RecordAssistantRepairLessonRequest {
+                kind: "action_failed".to_owned(),
+                target: "send_email".to_owned(),
+                error_code: None,
+                lesson: "\r\n  ".to_owned(),
+            }
+        )
+        .is_err()
+    );
+
+    let req = tuulik_core::RecordAssistantRepairLessonRequest {
+        kind: "action_failed".to_owned(),
+        target: "send_email".to_owned(),
+        error_code: Some("invalid_params".to_owned()),
+        lesson: "Failed for alice@example.com\r\nwith code 482910".to_owned(),
+    };
+    svc.record_assistant_repair_lesson(&req).expect("first");
+    svc.record_assistant_repair_lesson(&req).expect("duplicate");
+
+    let lessons = svc
+        .list_recent_assistant_repair_lessons(5)
+        .expect("list lessons");
+    assert_eq!(lessons.len(), 1, "duplicate lessons must be deduplicated");
+    let text = &lessons[0];
+    assert!(!text.contains('\r') && !text.contains('\n'));
+    assert!(!text.contains("alice@example.com"));
+    assert!(!text.contains("482910"));
 }

@@ -74,6 +74,24 @@ pub enum AssistantToolStatus {
     Error,
 }
 
+/// Persisted execution state for an interactive A2UI v1.0 surface embedded in
+/// an assistant message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct A2uiSurfaceActionStateDto {
+    pub action_name: String,
+    pub status: String,
+    pub message: String,
+    #[serde(default)]
+    pub undo_token: Option<String>,
+    #[serde(default)]
+    pub approval_id: Option<String>,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(with = "crate::dto::rfc3339_unix_secs")]
+    pub executed_at: i64,
+}
+
 /// Structured ordered block rendered inside an assistant turn (Orca model).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -103,6 +121,12 @@ pub enum AssistantBlockDto {
         #[serde(rename = "surfaceId")]
         surface_id: String,
         messages: Vec<Value>,
+        #[serde(
+            default,
+            rename = "actionState",
+            skip_serializing_if = "Option::is_none"
+        )]
+        action_state: Option<A2uiSurfaceActionStateDto>,
     },
 }
 
@@ -321,10 +345,14 @@ pub struct AssistantStreamEventDto {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteAssistantA2uiActionRequest {
+    #[serde(default)]
+    pub assistant_message_id: Option<String>,
     pub surface_id: String,
     pub action_name: String,
     #[serde(default)]
     pub context: Value,
+    #[serde(default)]
+    pub confirmed_in_ui: bool,
 }
 
 /// Outcome returned after executing a controlled A2UI v1.0 action.
@@ -337,4 +365,26 @@ pub struct ExecuteAssistantA2uiActionResponseDto {
     pub undo_token: Option<String>,
     #[serde(default)]
     pub approval_id: Option<String>,
+    #[serde(default)]
+    pub already_executed: bool,
+}
+
+/// Request to persist a scrubbed A2UI repair lesson for future assistant turns
+/// and monthly distillation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordAssistantRepairLessonRequest {
+    pub kind: String,
+    pub target: String,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    pub lesson: String,
+}
+
+/// Outcome of persisting a scrubbed A2UI repair lesson.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordAssistantRepairLessonResponseDto {
+    pub audit_id: String,
+    pub stored: bool,
 }

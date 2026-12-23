@@ -254,6 +254,16 @@ fn build_monthly_profile_synthesis_request(
         }
     }
 
+    if !ctx.repair_lessons.is_empty() {
+        prompt.push_str(
+            "Recent assistant A2UI repair lessons (avoid repeating):\n",
+        );
+        for lesson in ctx.repair_lessons.iter().take(8) {
+            let short: String = lesson.chars().take(160).collect();
+            let _ = writeln!(prompt, "- {short}");
+        }
+    }
+
     if let Some(prev) = ctx.previous_profile_prompt.as_deref() {
         let trimmed = prev.trim();
         if !trimmed.is_empty() {
@@ -856,6 +866,10 @@ mod tests {
                     "Bank promos go to promo, not finance".to_owned(),
                 ),
             }],
+            repair_lessons: vec![
+                "[Html] Do not emit Html component; use Markdown Text instead."
+                    .to_owned(),
+            ],
             active_rules_count: 2,
             previous_profile_prompt: Some(manual_baseline),
             previous_profile_version: Some(3),
@@ -874,6 +888,9 @@ mod tests {
         );
         assert!(user_prompt.contains("subject=\"weekend cashback offer\""));
         assert!(user_prompt.contains("Bank promos go to promo, not finance"));
+        assert!(user_prompt.contains(
+            "[Html] Do not emit Html component; use Markdown Text instead."
+        ));
     }
 
     #[derive(Debug)]

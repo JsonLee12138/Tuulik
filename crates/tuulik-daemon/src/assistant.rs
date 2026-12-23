@@ -33,6 +33,19 @@ use uuid::Uuid;
 
 use crate::sync_supervisor::{DaemonEvent, DaemonEventBus};
 
+/// Format connected accounts with explicit `[accountId: ...]` identifiers so
+/// assistant prompts and `ActionConfirm` cards target the right account.
+pub fn format_assistant_accounts_summary(
+    accounts: &[tuulik_core::AccountSummaryDto],
+) -> Vec<String> {
+    accounts
+        .iter()
+        .map(|a| {
+            format!("{} [accountId: {}] ({})", a.email, a.id, a.provider_id)
+        })
+        .collect()
+}
+
 /// Pluggable async runner for one assistant turn (production uses `ai-dock`;
 /// deterministic tests inject a stub emitter).
 pub trait AssistantTurnRunner: Send + Sync {
@@ -394,13 +407,13 @@ impl AssistantRuntime {
             }
         };
 
-        let accounts_summary: Vec<String> = self
+        let accounts_summary = format_assistant_accounts_summary(
+            &self.service.list_accounts().unwrap_or_default(),
+        );
+        let repair_lessons = self
             .service
-            .list_accounts()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| format!("{} ({})", a.email, a.provider_id))
-            .collect();
+            .list_recent_assistant_repair_lessons(5)
+            .unwrap_or_default();
         let active_profile = self
             .service
             .get_active_user_profile()
@@ -422,6 +435,7 @@ impl AssistantRuntime {
                 accounts_summary: &accounts_summary,
                 active_user_profile_prompt: active_profile.as_deref(),
                 global_preference_prompt: &global_pref,
+                repair_lessons: &repair_lessons,
                 attach_current_context: req.attach_current_context,
                 workspace_snapshot: req.context_snapshot.as_ref(),
                 current_email_context_redacted: redacted_email_ctx.as_deref(),
@@ -441,7 +455,6 @@ impl AssistantRuntime {
         input.session_key = Some(thread_id.clone());
         input.timeout = Duration::from_secs(90);
         input.mcp_server.clone_from(&self.mcp_server);
-        input.allow_mcp_writes = true;
 
         let service = self.service.clone();
         let bus = self.event_bus.clone();
@@ -538,24 +551,21 @@ impl AssistantRuntime {
                         let (cleaned_md, surfaces) =
                             extract_and_validate_a2ui_blocks(&final_text);
                         final_text = cleaned_md;
+                        let mut emitted_surfaces =
+                            Vec::with_capacity(surfaces.len());
                         for surface in surfaces {
                             let msgs_clone = surface.messages.clone();
                             final_blocks.push(AssistantBlockDto::A2uiSurface {
                                 surface_id: surface.surface_id.clone(),
                                 messages: surface.messages,
+                                action_state: None,
                             });
-                            bus.publish(DaemonEvent::AssistantStream(
-                                AssistantStreamEventDto {
-                                    run_id: run_id_bg.clone(),
-                                    thread_id: thread_id_bg.clone(),
-                                    message_id: assistant_msg_id_bg.clone(),
-                                    event: AssistantStreamEventKind::Surface {
-                                        surface_id: surface.surface_id,
-                                        messages: msgs_clone,
-                                    },
-                                },
-                            ));
+                            emitted_surfaces
+                                .push((surface.surface_id, msgs_clone));
                         }
+                        // Persist finalized surface blocks BEFORE emitting
+                        // `Surface`/`Done` so immediate user clicks find the
+                        // row in SQLite for idempotency and state writeback.
                         let _ = service.update_assistant_message_result(
                             &assistant_msg_id_bg,
                             &final_text,
@@ -563,6 +573,19 @@ impl AssistantRuntime {
                             AssistantTurnStatus::Completed,
                             None,
                         );
+                        for (surface_id, messages) in emitted_surfaces {
+                            bus.publish(DaemonEvent::AssistantStream(
+                                AssistantStreamEventDto {
+                                    run_id: run_id_bg.clone(),
+                                    thread_id: thread_id_bg.clone(),
+                                    message_id: assistant_msg_id_bg.clone(),
+                                    event: AssistantStreamEventKind::Surface {
+                                        surface_id,
+                                        messages,
+                                    },
+                                },
+                            ));
+                        }
                         bus.publish(DaemonEvent::AssistantStream(
                             AssistantStreamEventDto {
                                 run_id: run_id_bg,
@@ -657,68 +680,20 @@ impl AssistantRuntime {
         &self,
         req: &ExecuteAssistantA2uiActionRequest,
     ) -> Result<ExecuteAssistantA2uiActionResponseDto, CoreError> {
-        let raw_action = req.action_name.trim();
-        let raw_args = if req.context.is_object() {
-            req.context.clone()
-        } else {
-            json!({})
-        };
+        let (action, args) = normalize_assistant_a2ui_action(req)?;
 
-        // Map deterministic A2UI surface action names to their canonical MCP
-        // tools and argument keys.
-        let (action, args) = match raw_action {
-            "cleanup_confirm" => {
-                let sub = raw_args
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .map_or("", str::trim);
-                let tool = match sub {
-                    "expunge" => "expunge_messages",
-                    "trash" => "trash_messages",
-                    "archive" => "archive_messages",
-                    other => {
-                        return Err(CoreError::InvalidInput(format!(
-                            "disallowed cleanup_confirm action `{other}`"
-                        )));
-                    }
-                };
-                let mut mapped = serde_json::Map::new();
-                if let Some(ids) = raw_args.get("messageIds") {
-                    mapped.insert("messageIds".to_owned(), ids.clone());
-                }
-                if let Some(reason) = raw_args.get("reason") {
-                    mapped.insert("reason".to_owned(), reason.clone());
-                }
-                (tool, Value::Object(mapped))
-            }
-            "rule_apply" => {
-                let mut mapped = serde_json::Map::new();
-                for (src, dst) in [
-                    ("matchType", "matchType"),
-                    ("matchValue", "matchValue"),
-                    ("targetCategoryId", "targetCategoryId"),
-                    ("urgency", "urgencyOverride"),
-                    ("urgencyOverride", "urgencyOverride"),
-                    ("accountScope", "accountScope"),
-                    ("messageId", "messageId"),
-                    ("userReason", "userReason"),
-                    ("pinned", "pinned"),
-                ] {
-                    if let Some(val) = raw_args.get(src) {
-                        mapped.insert(dst.to_owned(), val.clone());
-                    }
-                }
-                ("mark_rule", Value::Object(mapped))
-            }
-            other => (other, raw_args),
-        };
-
-        match action {
+        match action.as_str() {
             "archive_messages" | "trash_messages" | "classify_messages"
             | "mark_rule" | "create_category" => {
+                let args_snapshot = args.clone();
                 let res = self
                     .service
-                    .call_mcp_tool(McpAccessMode::ReadWrite, action, args, true)
+                    .call_mcp_tool(
+                        McpAccessMode::ReadWrite,
+                        &action,
+                        args,
+                        true,
+                    )
                     .map_err(|e| CoreError::InvalidInput(e.message))?;
                 // Auto-escalated `trash_messages` returns pending approval metadata.
                 let escalated = res
@@ -754,6 +729,7 @@ impl AssistantRuntime {
                             .to_owned(),
                         undo_token: None,
                         approval_id,
+                        already_executed: false,
                     });
                 }
                 let undo_token = res
@@ -763,19 +739,31 @@ impl AssistantRuntime {
                     .map(str::to_owned);
                 Ok(ExecuteAssistantA2uiActionResponseDto {
                     status: "executed".to_owned(),
-                    message: format!("已执行 {action}"),
+                    message: format_a2ui_action_result_message(
+                        &action,
+                        &args_snapshot,
+                        Some(&res),
+                        None,
+                    ),
                     undo_token,
                     approval_id: None,
+                    already_executed: false,
                 })
             }
             "expunge_messages"
             | "bulk_cross_category_delete"
             | "high_risk_unsubscribe"
+            | "send_email"
             | "delete_category"
             | "update_category" => {
                 let res = self
                     .service
-                    .call_mcp_tool(McpAccessMode::ReadWrite, action, args, true)
+                    .call_mcp_tool(
+                        McpAccessMode::ReadWrite,
+                        &action,
+                        args,
+                        true,
+                    )
                     .map_err(|e| CoreError::InvalidInput(e.message))?;
                 let approval_id = res
                     .get("approvalId")
@@ -800,6 +788,7 @@ impl AssistantRuntime {
                     message: "高危操作已加入审批队列，等待桌面确认".to_owned(),
                     undo_token: None,
                     approval_id,
+                    already_executed: false,
                 })
             }
             other => Err(CoreError::InvalidInput(format!(
@@ -811,6 +800,243 @@ impl AssistantRuntime {
     /// Validate untrusted A2UI messages through `tuulik-core`'s allowlist.
     pub fn validate_surface(messages: &[Value]) -> Result<(), String> {
         validate_a2ui_messages(messages).map(|_| ())
+    }
+}
+
+/// Format a natural Chinese user-facing status message for a completed A2UI
+/// action without exposing internal MCP tool identifiers.
+pub(crate) fn format_a2ui_action_result_message(
+    action: &str,
+    args: &Value,
+    result: Option<&Value>,
+    explicit_count: Option<u32>,
+) -> String {
+    let count = explicit_count
+        .filter(|&n| n > 0)
+        .or_else(|| {
+            result.and_then(|res| {
+                [
+                    "affectedCount",
+                    "executedCount",
+                    "updatedCount",
+                    "classifiedCount",
+                    "trashedCount",
+                    "archivedCount",
+                ]
+                .into_iter()
+                .find_map(|key| {
+                    res.get(key)
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|&n| n > 0)
+                })
+            })
+        })
+        .or_else(|| {
+            args.get("messageIds")
+                .and_then(Value::as_array)
+                .map(|arr| u32::try_from(arr.len()).unwrap_or(u32::MAX))
+                .filter(|&n| n > 0)
+        });
+
+    match action {
+        "trash_messages" => count.map_or_else(
+            || "已移入回收站".to_owned(),
+            |n| format!("已将 {n} 封邮件移入回收站"),
+        ),
+        "archive_messages" => count.map_or_else(
+            || "已归档邮件".to_owned(),
+            |n| format!("已归档 {n} 封邮件"),
+        ),
+        "expunge_messages" => count.map_or_else(
+            || "已彻底删除邮件".to_owned(),
+            |n| format!("已彻底删除 {n} 封邮件"),
+        ),
+        "bulk_cross_category_delete" => {
+            match args.get("action").and_then(Value::as_str).map(str::trim) {
+                Some("trash") => count.map_or_else(
+                    || "已移入回收站".to_owned(),
+                    |n| format!("已将 {n} 封邮件移入回收站"),
+                ),
+                Some("expunge") => count.map_or_else(
+                    || "已彻底删除邮件".to_owned(),
+                    |n| format!("已彻底删除 {n} 封邮件"),
+                ),
+                _ => count.map_or_else(
+                    || "已完成批量清理".to_owned(),
+                    |n| format!("已批量清理 {n} 封邮件"),
+                ),
+            }
+        }
+        "classify_messages" => count.map_or_else(
+            || "已更新邮件分类".to_owned(),
+            |n| format!("已更新 {n} 封邮件分类"),
+        ),
+        "mark_rule" => "已应用分类规则".to_owned(),
+        "create_category" => "已创建分类".to_owned(),
+        "update_category" => "已更新分类".to_owned(),
+        "delete_category" => "已删除分类".to_owned(),
+        "high_risk_unsubscribe" => "已提交退订请求".to_owned(),
+        "send_email" => "邮件已发送".to_owned(),
+        _ => "操作已完成".to_owned(),
+    }
+}
+
+fn normalize_recipient_value(val: Option<&Value>) -> Value {
+    let Some(v) = val else {
+        return Value::Array(Vec::new());
+    };
+    match v {
+        Value::Array(arr) => {
+            let items: Vec<Value> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|s| Value::String(s.to_owned()))
+                .collect();
+            Value::Array(items)
+        }
+        Value::String(s) => {
+            let items: Vec<Value> = s
+                .split([';', ','])
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(|part| Value::String(part.to_owned()))
+                .collect();
+            Value::Array(items)
+        }
+        _ => Value::Array(Vec::new()),
+    }
+}
+
+/// Map deterministic A2UI surface action names and tolerant LLM field aliases
+/// onto canonical MCP tool names and JSON arguments.
+pub(crate) fn normalize_assistant_a2ui_action(
+    req: &ExecuteAssistantA2uiActionRequest,
+) -> Result<(String, Value), CoreError> {
+    let raw_action = req.action_name.trim();
+    let raw_args = if req.context.is_object() {
+        req.context.clone()
+    } else {
+        json!({})
+    };
+
+    match raw_action {
+        "cleanup_confirm" => {
+            let sub = raw_args
+                .get("action")
+                .and_then(Value::as_str)
+                .map_or("", str::trim);
+            let tool = match sub {
+                "expunge" => "expunge_messages",
+                "trash" => "trash_messages",
+                "archive" => "archive_messages",
+                other => {
+                    return Err(CoreError::InvalidInput(format!(
+                        "disallowed cleanup_confirm action `{other}`"
+                    )));
+                }
+            };
+            let mut mapped = serde_json::Map::new();
+            if let Some(ids) = raw_args.get("messageIds") {
+                mapped.insert("messageIds".to_owned(), ids.clone());
+            }
+            if let Some(reason) = raw_args.get("reason") {
+                mapped.insert("reason".to_owned(), reason.clone());
+            }
+            Ok((tool.to_owned(), Value::Object(mapped)))
+        }
+        "rule_apply" => {
+            let mut mapped = serde_json::Map::new();
+            for (src, dst) in [
+                ("matchType", "matchType"),
+                ("matchValue", "matchValue"),
+                ("targetCategoryId", "targetCategoryId"),
+                ("urgency", "urgencyOverride"),
+                ("urgencyOverride", "urgencyOverride"),
+                ("accountScope", "accountScope"),
+                ("messageId", "messageId"),
+                ("userReason", "userReason"),
+                ("pinned", "pinned"),
+            ] {
+                if let Some(val) = raw_args.get(src) {
+                    mapped.insert(dst.to_owned(), val.clone());
+                }
+            }
+            Ok(("mark_rule".to_owned(), Value::Object(mapped)))
+        }
+        "send_email" | "send_mail" | "sendEmail" => {
+            let mut mapped = serde_json::Map::new();
+            mapped.insert(
+                "to".to_owned(),
+                normalize_recipient_value(raw_args.get("to")),
+            );
+            mapped.insert(
+                "cc".to_owned(),
+                normalize_recipient_value(raw_args.get("cc")),
+            );
+            mapped.insert(
+                "bcc".to_owned(),
+                normalize_recipient_value(raw_args.get("bcc")),
+            );
+            let account_id =
+                ["accountId", "account_id", "from", "fromEmail", "account"]
+                    .iter()
+                    .find_map(|k| {
+                        raw_args
+                            .get(*k)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    });
+            if let Some(id) = account_id {
+                mapped.insert(
+                    "accountId".to_owned(),
+                    Value::String(id.to_owned()),
+                );
+            }
+            let subject = raw_args
+                .get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            mapped.insert("subject".to_owned(), Value::String(subject));
+            let body_text =
+                ["bodyText", "body_text", "body", "content", "text"]
+                    .iter()
+                    .find_map(|k| raw_args.get(*k).and_then(Value::as_str));
+            if let Some(text) = body_text {
+                mapped.insert(
+                    "bodyText".to_owned(),
+                    Value::String(text.to_owned()),
+                );
+            }
+            let body_html = ["bodyHtml", "body_html", "html"]
+                .iter()
+                .find_map(|k| raw_args.get(*k).and_then(Value::as_str));
+            if let Some(html) = body_html {
+                mapped.insert(
+                    "bodyHtml".to_owned(),
+                    Value::String(html.to_owned()),
+                );
+            }
+            if let Some(reason) = raw_args.get("reason").and_then(Value::as_str)
+            {
+                mapped.insert(
+                    "reason".to_owned(),
+                    Value::String(reason.to_owned()),
+                );
+            }
+            if let Some(urgent) =
+                raw_args.get("urgentInteractive").and_then(Value::as_bool)
+            {
+                mapped.insert(
+                    "urgentInteractive".to_owned(),
+                    Value::Bool(urgent),
+                );
+            }
+            Ok(("send_email".to_owned(), Value::Object(mapped)))
+        }
+        other => Ok((other.to_owned(), raw_args)),
     }
 }
 
@@ -907,6 +1133,7 @@ fn accumulate_stream_event(
                 list.push(AssistantBlockDto::A2uiSurface {
                     surface_id: surface_id.clone(),
                     messages: messages.clone(),
+                    action_state: None,
                 });
             }
         }
