@@ -2,7 +2,7 @@ import { defineConfig } from "@x18n/cli";
 
 export default defineConfig({
   sourceLocale: "zh-CN",
-  locales: ["zh-CN", "en"],
+  locales: ["zh-CN", "en", "ja", "ko"],
   presets: ["react-i18next"],
   resources: [
     {

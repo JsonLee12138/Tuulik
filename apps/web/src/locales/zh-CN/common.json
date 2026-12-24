@@ -17,6 +17,14 @@
       "en": {
         "label": "English",
         "description": "使用英文显示工作台与设置界面。"
+      },
+      "ja": {
+        "label": "日本語",
+        "description": "使用日文显示工作台与设置界面。"
+      },
+      "ko": {
+        "label": "한국어",
+        "description": "使用韩文显示工作台与设置界面。"
       }
     }
   },

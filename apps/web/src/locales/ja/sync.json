@@ -1,0 +1,109 @@
+{
+  "toolbar": {
+    "syncLabel": "メールを同期",
+    "syncingLabel": "メールを同期中",
+    "syncTooltip": "最新メールを同期",
+    "syncingTooltip": "メールを同期中...",
+    "batchTriageButton": "AI 一括分類",
+    "batchTriageTooltip": "受信トレイを AI で自動分類",
+    "batchTriageUnclassified": "未分類のみ分類",
+    "batchTriageUnclassifiedDesc": "履歴やデフォルト扱いになったメールを補完分類",
+    "batchTriageUnread": "未読のみ分類",
+    "batchTriageUnreadDesc": "未読メールをすばやく分類",
+    "batchTriageAll": "すべてのメールを再分類",
+    "batchTriageAllDesc": "現在の分類と好みで受信トレイを整理",
+    "batchTriageProgress": "AI が {{processed}} / {{total}} 通を分類中（成功 {{succeeded}}）",
+    "batchTriageCancel": "キャンセル",
+    "batchTriageCancelled": "一括 AI 分類をキャンセルしました",
+    "batchTriageCancelNone": "実行中の一括 AI 分類はありません",
+    "batchTriageCancelFailed": "一括 AI 分類のキャンセルに失敗しました",
+    "batchTriageCompletedTitle": "AI 一括分類が完了しました",
+    "batchTriagePartialTitle": "AI 一括分類が一部失敗しました",
+    "batchTriageCompletedDesc": "{{processed}} 通を処理し、成功 {{succeeded}} 通、スキップ/失敗 {{failed}} 通です。",
+    "batchTriageCompletedWithErrorDesc": "{{processed}} 通を処理し、成功 {{succeeded}} 通、失敗 {{failed}} 通。理由：{{error}}",
+    "batchTriageEmptyTitle": "再分類するメールはありません",
+    "batchTriageAiMissingTitle": "AI エンジンが未設定です",
+    "batchTriageAiMissingAction": "AI 設定へ",
+    "batchTriageStartFailed": "一括 AI 分類を開始できませんでした"
+  },
+  "pullRefresh": {
+    "pullHint": "引いて風鈴同期",
+    "releaseHint": "離して同期",
+    "refreshing": "同期中...",
+    "updated": "更新済み",
+    "newCount": "+{{count}} 通"
+  },
+  "status": {
+    "idle": "接続済み",
+    "syncing": "同期中",
+    "error": "接続エラー",
+    "authExpired": "再認証が必要",
+    "unknown": "状態不明"
+  },
+  "listError": {
+    "emptyTitle": "メール一覧を読み込めません",
+    "emptyDescription": "メール一覧を読み込めません。しばらくして再試行してください。",
+    "retry": "再接続"
+  },
+  "pagination": {
+    "loadMoreError": "続きの読み込みに失敗しました。再試行してください。",
+    "fetchingOlder": "サーバーから古いメールを読み込み中...",
+    "loadOlder": "古いメールを読み込む",
+    "loadOlderError": "古いメールを読み込めません。再試行してください。",
+    "retryOlder": "古いメールの読み込みを再試行"
+  },
+  "folderSync": {
+    "loadingAriaLabel": "クラウドから{{folder}}のメールを同期中",
+    "loadingBanner": "このフォルダーのメールをクラウドから同期しています…",
+    "partialLoadingBanner": "一部のアカウントはこのフォルダーをまだクラウドから読み込んでいます…",
+    "failedTitle": "クラウドからの取得に失敗しました",
+    "failedDescription": "このフォルダーのメールをクラウドから取得できません。しばらくして再試行してください。",
+    "retry": "再読み込み"
+  },
+  "errors": {
+    "authExpired": "メールの認証情報が無効です。設定で再認証するかパスワードを更新してください",
+    "timeout": "メールサーバーへの接続がタイムアウトしました。ネットワークを確認して再試行してください",
+    "network": "ネットワークエラーのためメールサーバーに接続できません。しばらくして再試行してください",
+    "rateLimited": "リクエストが多すぎるかサーバーが混雑しています。しばらくして再試行してください",
+    "folderUnavailable": "対象フォルダーは一時的に利用できません。更新して再試行してください",
+    "generic": "同期を一時的に利用できません。ネットワークまたはメール設定を確認してください"
+  },
+  "toast": {
+    "syncFailedTitle": "メール同期に失敗しました",
+    "syncWarningTitle": "同期完了（{{count}} 件のアカウントに問題あり）",
+    "syncRequestFailedTitle": "アカウント同期に失敗しました",
+    "syncRequestFailedDescription": "同期リクエストが完了しませんでした。ネットワークを確認して再試行してください。",
+    "accountSyncWarningTitle": "{{name}} の同期に問題があります",
+    "allSyncWarningTitle": "同期に問題があります",
+    "safeInfoFallback": "同期状態を更新しました"
+  },
+  "statusBar": {
+    "label": "ワークベンチのステータスバー",
+    "serviceUnavailable": "バックグラウンド同期サービスは一時的に利用できません",
+    "serviceDisconnected": "バックグラウンド同期サービスが未接続です",
+    "nextDistillation": "次回のルール整理 {{time}}",
+    "pendingApprovals": "承認待ち {{count}}",
+    "aiChecking": "AI 状態を確認中...",
+    "aiError": "AI サービス異常",
+    "aiUnavailable": "AI 分類は利用できません",
+    "aiCalls": "· {{count}} 回の呼び出し",
+    "aiTokens": "· {{tokens}} Token",
+    "l2Direct": "L2 直結",
+    "updateAvailable": "新しいバージョン v{{version}}",
+    "updateDownloading": "更新をダウンロード中 {{percent}}%",
+    "updateReady": "再起動して v{{version}} をインストール"
+  },
+  "schedule": {
+    "unscheduled": "未計画",
+    "pendingApprovalWindow": "レビュー枠の割り当て待ち"
+  },
+  "queryErrors": {
+    "missingMessageId": "メール ID が指定されていません",
+    "markReadFailed": "既読状態の更新に失敗しました。再試行してください",
+    "toggleStarFailed": "スター状態の更新に失敗しました。再試行してください",
+    "restoreMessagesFailed": "メールの復元に失敗しました。再試行してください",
+    "reportSpamFailed": "迷惑メール報告に失敗しました。再試行してください",
+    "markNotSpamFailed": "迷惑メールからの移動に失敗しました。再試行してください",
+    "quickReplyFailed": "返信の送信に失敗しました。再試行してください"
+  }
+}

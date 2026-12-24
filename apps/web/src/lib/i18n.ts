@@ -2,7 +2,7 @@ import i18next, { type Resource } from "i18next";
 import { initReactI18next } from "react-i18next";
 import { isDataRecord, type DataRecord } from "@/lib/utils";
 
-const SUPPORTED_LOCALES = ["zh-CN", "en"] as const;
+export const SUPPORTED_LOCALES = ["zh-CN", "en", "ja", "ko"] as const;
 
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 
@@ -60,16 +60,39 @@ export function normalizeSupportedLocale(raw: string | null | undefined): Suppor
   }
 
   const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
 
-  if (trimmed === "en" || trimmed.toLowerCase().startsWith("en-")) {
+  if (trimmed === "en" || lower.startsWith("en-")) {
     return "en";
   }
 
-  if (trimmed === "zh-CN" || trimmed.toLowerCase().startsWith("zh")) {
+  if (trimmed === "ja" || lower.startsWith("ja-")) {
+    return "ja";
+  }
+
+  if (trimmed === "ko" || lower.startsWith("ko-")) {
+    return "ko";
+  }
+
+  if (trimmed === "zh-CN" || lower.startsWith("zh")) {
     return "zh-CN";
   }
 
   return DEFAULT_LOCALE;
+}
+
+/** Maps a UI locale onto a BCP 47 tag for `Intl` date/time formatting. */
+export function toBcp47Locale(raw: string | null | undefined): string {
+  switch (normalizeSupportedLocale(raw)) {
+    case "en":
+      return "en-US";
+    case "ja":
+      return "ja-JP";
+    case "ko":
+      return "ko-KR";
+    default:
+      return "zh-CN";
+  }
 }
 
 function resolveSystemLocale(): SupportedLocale {
