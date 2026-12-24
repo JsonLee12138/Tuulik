@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { useNotificationNavigation } from "@/contexts/notification-navigation-context";
 import {
   Dialog,
   DialogBody,
@@ -28,6 +30,7 @@ import {
   getApprovalSourceLabel,
   isDestructiveApprovalKind,
 } from "@/lib/format";
+import { cn, isDataRecord, isNumber, isString } from "@/lib/utils";
 import { useResolveApprovalBatch } from "@/services/queries/cleanup";
 import { pendingApprovalsQueryOptions, tuulikQueryKeys } from "@/services/queries/workbench";
 import {
@@ -37,10 +40,11 @@ import {
   type ApprovalResolutionItem,
 } from "@/services/transport";
 import { useTuulikTransport } from "@/services/transport/context";
-import { ActionConfirmPreview } from "./action-confirm-preview";
+import { ActionConfirmPreview, type SampleMessageTarget } from "./action-confirm-preview";
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
+  MessageSquarePlusIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
   XCircleIcon,
@@ -88,6 +92,47 @@ export function ApprovalConfirmDialog({
   );
 }
 
+function resolveProposalDisplayTitle(
+  proposal: ApprovalProposalSummary,
+  t: TFunction<"dialogs">,
+): string {
+  const preview = proposal.payloadPreview;
+
+  if (isDataRecord(preview)) {
+    const proposalType = isString(preview.proposalType) ? preview.proposalType.trim() : "";
+
+    if (proposal.kind === "highRiskRuleChange") {
+      if (proposalType === "demote_l0") {
+        return t("approvalsSheet.titles.demoteRule");
+      }
+
+      if (proposalType === "suggest_silent") {
+        return t("approvalsSheet.titles.suggestSilent");
+      }
+
+      return t("approvalsSheet.titles.addRule");
+    }
+
+    if (proposal.kind === "highRiskUnsubscribe" && proposalType === "suggest_unsub") {
+      return t("approvalsSheet.titles.suggestUnsub");
+    }
+
+    const currentName = isString(preview.currentCategoryName)
+      ? preview.currentCategoryName.trim()
+      : "";
+
+    if (proposal.kind === "deleteCategory" && currentName) {
+      return t("approvalsSheet.titles.deleteCategory", { name: currentName });
+    }
+
+    if (proposal.kind === "updateCategory" && currentName) {
+      return t("approvalsSheet.titles.updateCategory", { name: currentName });
+    }
+  }
+
+  return proposal.title;
+}
+
 export function ApprovalReviewView({
   mode,
   onClose,
@@ -97,12 +142,15 @@ export function ApprovalReviewView({
   onRefetch,
 }: ApprovalReviewViewProps) {
   const { t } = useTranslation("dialogs");
+  const transport = useTuulikTransport();
+  const { navigateToMessage } = useNotificationNavigation();
   const resolveMutation = useResolveApprovalBatch();
 
   const proposalList = useMemo(() => proposals ?? [], [proposals]);
   // `null` means default selection (all currently visible proposals selected).
   const [selectedIds, setSelectedIds] = useState<Set<string> | null>(null);
   const [notesById, setNotesById] = useState<Record<string, string>>({});
+  const [expandedNotesById, setExpandedNotesById] = useState<Record<string, boolean>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [lastResults, setLastResults] = useState<ApprovalResolutionItem[] | null>(null);
   const [locallyResolvedIds, setLocallyResolvedIds] = useState<Set<string>>(() => new Set());
@@ -119,20 +167,100 @@ export function ApprovalReviewView({
 
   const isBatch = visibleProposals.length > 1;
 
+  const hasDestructive = useMemo(
+    () => visibleProposals.some((item) => isDestructiveApprovalKind(item.kind)),
+    [visibleProposals],
+  );
+
   const selectedVisible = useMemo(
     () => visibleProposals.filter((item) => effectiveSelectedIds.has(item.id)),
     [visibleProposals, effectiveSelectedIds],
   );
 
+  const getProposalDisplayTitle = (proposal: ApprovalProposalSummary): string =>
+    resolveProposalDisplayTitle(proposal, t);
+
+  const getProposalScopeLabel = (proposal: ApprovalProposalSummary): string => {
+    const preview = proposal.payloadPreview;
+
+    const proposalType =
+      isDataRecord(preview) && isString(preview.proposalType) ? preview.proposalType.trim() : "";
+
+    if (proposal.kind === "highRiskRuleChange") {
+      if (proposalType === "demote_l0") {
+        return t("approvalsSheet.scopeCorrections", { count: proposal.affectedCount });
+      }
+
+      if (proposalType === "suggest_silent") {
+        return t("approvalsSheet.scopeDormant30d", { count: proposal.affectedCount });
+      }
+
+      return t("approvalsSheet.scopeSampleBased", { count: proposal.affectedCount });
+    }
+
+    if (proposal.kind === "highRiskUnsubscribe" && proposalType === "suggest_unsub") {
+      return t("approvalsSheet.scopeDormant30d", { count: proposal.affectedCount });
+    }
+
+    if (isDestructiveApprovalKind(proposal.kind)) {
+      return t("approvalsSheet.scopeAffectedMessages", { count: proposal.affectedCount });
+    }
+
+    if (
+      (proposal.kind === "deleteCategory" || proposal.kind === "updateCategory") &&
+      isDataRecord(preview) &&
+      isNumber(preview.affectedMessageCount)
+    ) {
+      return t("approvalsSheet.scopeAffectedCategoryMessages", {
+        count: preview.affectedMessageCount,
+      });
+    }
+
+    return t("approvalsSheet.affectedCount", { count: proposal.affectedCount });
+  };
+
+  const getProposalSourceDisplay = (proposal: ApprovalProposalSummary): string => {
+    const preview = proposal.payloadPreview;
+
+    if (isDataRecord(preview) && isString(preview.tier)) {
+      const tier = preview.tier.trim();
+
+      if (tier === "daily" || tier === "weekly" || tier === "monthly") {
+        return t(`approvalsSheet.tiers.${tier}`);
+      }
+    }
+
+    return getSourceLabel(proposal.source);
+  };
+
+  const handleOpenSampleMessage = (sample: SampleMessageTarget) => {
+    if (mode === "window" && transport.focusMessageInMainWindow) {
+      void transport.focusMessageInMainWindow({
+        messageId: sample.id,
+        accountId: sample.accountId ?? null,
+        folderRole: sample.folderRole ?? null,
+      });
+
+      return;
+    }
+
+    navigateToMessage({
+      messageId: sample.id,
+      accountId: sample.accountId ?? null,
+      folderRole: sample.folderRole ?? null,
+    });
+    onClose();
+  };
+
   const proposalTitleById = useMemo(() => {
     const map = new Map<string, string>();
 
     for (const item of proposalList) {
-      map.set(item.id, item.title);
+      map.set(item.id, resolveProposalDisplayTitle(item, t));
     }
 
     return map;
-  }, [proposalList]);
+  }, [proposalList, t]);
 
   const getKindLabel = (kind: string) =>
     t(`approvalsSheet.kinds.${kind}`, {
@@ -298,11 +426,28 @@ export function ApprovalReviewView({
     </>
   );
 
+  const guardNoteText = isBatch
+    ? hasDestructive
+      ? t("approvalsSheet.guardBatchDestructive")
+      : t("approvalsSheet.guardBatchRule")
+    : hasDestructive
+      ? t("approvalsSheet.guardSingleDestructive")
+      : t("approvalsSheet.guardSingleRule");
+
   const bodyContent = (
     <>
-      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
-        {t("approvalsSheet.guardNote")}
-      </div>
+      {visibleProposals.length > 0 && (
+        <div
+          className={cn(
+            "rounded-lg border px-3 py-2 text-xs leading-relaxed",
+            hasDestructive
+              ? "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+              : "border-border bg-muted/40 text-muted-foreground",
+          )}
+        >
+          {guardNoteText}
+        </div>
+      )}
 
       {submitError && (
         <Alert variant="destructive">
@@ -434,6 +579,10 @@ export function ApprovalReviewView({
           {visibleProposals.map((proposal) => {
             const isSelected = effectiveSelectedIds.has(proposal.id);
             const destructive = isDestructiveApprovalKind(proposal.kind);
+            const displayTitle = getProposalDisplayTitle(proposal);
+            const scopeLabel = getProposalScopeLabel(proposal);
+            const sourceDisplay = getProposalSourceDisplay(proposal);
+            const noteExpanded = Boolean(expandedNotesById[proposal.id]);
 
             return (
               <li
@@ -444,7 +593,7 @@ export function ApprovalReviewView({
                   {isBatch && (
                     <Checkbox
                       aria-label={t("approvalsSheet.selectProposalAria", {
-                        title: proposal.title,
+                        title: displayTitle,
                       })}
                       checked={isSelected}
                       disabled={resolveMutation.isPending}
@@ -460,14 +609,12 @@ export function ApprovalReviewView({
                       >
                         {getKindLabel(proposal.kind)}
                       </Badge>
-                      <Badge variant="outline" className="text-[11px]">
-                        {t("approvalsSheet.affectedCount", {
-                          count: proposal.affectedCount,
-                        })}
+                      <Badge variant="outline" className="text-[11px] tabular-nums">
+                        {scopeLabel}
                       </Badge>
                       <span className="text-[11px] text-muted-foreground">
                         {t("approvalsSheet.sourceLabel")}
-                        {getSourceLabel(proposal.source)}
+                        {sourceDisplay}
                       </span>
                       {proposal.scheduledWindow && (
                         <span className="text-[11px] text-muted-foreground">
@@ -476,16 +623,17 @@ export function ApprovalReviewView({
                         </span>
                       )}
                     </div>
-                    <p className="mt-1.5 text-sm leading-snug font-medium">{proposal.title}</p>
+                    <p className="mt-1.5 text-sm leading-snug font-medium">{displayTitle}</p>
                     {proposal.payloadPreview && (
                       <div className="mt-2">
                         <ActionConfirmPreview
                           actionKind={String(proposal.kind)}
                           payload={proposal.payloadPreview}
+                          onOpenMessage={handleOpenSampleMessage}
                         />
                       </div>
                     )}
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    <p className="mt-1.5 text-[11px] text-muted-foreground">
                       {t("approvalsSheet.createdAt", {
                         time: formatRelativeTime(proposal.createdAt),
                       })}
@@ -493,52 +641,73 @@ export function ApprovalReviewView({
                   </div>
                 </div>
 
-                <Input
-                  value={notesById[proposal.id] ?? ""}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setNotesById((prev) => ({
-                      ...prev,
-                      [proposal.id]: value,
-                    }));
-                  }}
-                  disabled={resolveMutation.isPending}
-                  aria-label={t("approvalsSheet.noteAria", {
-                    title: proposal.title,
-                  })}
-                  placeholder={t("approvalsSheet.notePlaceholder")}
-                  className="h-8 text-xs"
-                />
+                {noteExpanded && (
+                  <Input
+                    value={notesById[proposal.id] ?? ""}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setNotesById((prev) => ({
+                        ...prev,
+                        [proposal.id]: value,
+                      }));
+                    }}
+                    disabled={resolveMutation.isPending}
+                    aria-label={t("approvalsSheet.noteAria", {
+                      title: displayTitle,
+                    })}
+                    placeholder={t("approvalsSheet.notePlaceholder")}
+                    autoFocus
+                    className="h-8 text-xs"
+                  />
+                )}
 
                 <div
                   role="group"
                   aria-label={t("approvalsSheet.decisionGroupAria", {
-                    title: proposal.title,
+                    title: displayTitle,
                   })}
-                  className="flex flex-wrap items-center justify-end gap-2"
+                  className="flex flex-wrap items-center justify-between gap-2"
                 >
                   <Button
                     type="button"
-                    size="sm"
-                    variant="outline"
+                    size="xs"
+                    variant="ghost"
                     disabled={resolveMutation.isPending}
                     onClick={() => {
-                      void submitDecisions([proposal], false);
+                      setExpandedNotesById((prev) => ({
+                        ...prev,
+                        [proposal.id]: !prev[proposal.id],
+                      }));
                     }}
+                    className="gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
                   >
-                    {t("approvalsSheet.reject")}
+                    <MessageSquarePlusIcon className="size-3.5" aria-hidden="true" />
+                    {noteExpanded ? t("approvalsSheet.hideNote") : t("approvalsSheet.addNote")}
                   </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={destructive ? "destructive" : "default"}
-                    disabled={resolveMutation.isPending}
-                    onClick={() => {
-                      void submitDecisions([proposal], true);
-                    }}
-                  >
-                    {t("approvalsSheet.approve")}
-                  </Button>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={resolveMutation.isPending}
+                      onClick={() => {
+                        void submitDecisions([proposal], false);
+                      }}
+                    >
+                      {t("approvalsSheet.reject")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={destructive ? "destructive" : "default"}
+                      disabled={resolveMutation.isPending}
+                      onClick={() => {
+                        void submitDecisions([proposal], true);
+                      }}
+                    >
+                      {t("approvalsSheet.approve")}
+                    </Button>
+                  </div>
                 </div>
               </li>
             );
@@ -603,7 +772,7 @@ export function ApprovalReviewView({
   }
 
   return (
-    <DialogContent className="sm:max-w-xl" data-testid="approval-confirm-dialog">
+    <DialogContent className="sm:max-w-2xl" data-testid="approval-confirm-dialog">
       <DialogHeader>{headerContent}</DialogHeader>
       <DialogBody className="flex flex-col gap-3">{bodyContent}</DialogBody>
       {footerContent && (

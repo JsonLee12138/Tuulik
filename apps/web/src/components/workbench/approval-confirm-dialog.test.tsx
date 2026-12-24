@@ -114,6 +114,7 @@ describe("ApprovalConfirmDialog & GlobalApprovalDialogHost", () => {
     const dialog = await screen.findByRole("dialog", { name: "待审批" });
     expect(within(dialog).queryByRole("toolbar", { name: "合并审批批量操作栏" })).toBeNull();
 
+    await user.click(within(dialog).getByRole("button", { name: "添加审核备注" }));
     await user.type(within(dialog).getByLabelText(`审核备注：${single.title}`), "确认清理");
     await user.click(within(dialog).getByRole("button", { name: "批准" }));
 
@@ -384,5 +385,204 @@ describe("ApprovalConfirmDialog & GlobalApprovalDialogHost", () => {
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /待审批/ })).toBeNull();
     });
+  });
+
+  it("renders hydrated highRiskRuleChange without raw UUIDs and uses single non-batch copy", async () => {
+    const ruleProposal: ApprovalProposalSummary = {
+      id: "prop-rule-list-1",
+      kind: "highRiskRuleChange",
+      title:
+        "Daily distillation: list `jsonlee12138/blog-weekly-webhook <blog-weekly-webhook.jsonlee12138.github.com>` -> cat-66414bfe200c4a7b8d5bc7a93c64f624 (instant)",
+      affectedCount: 3,
+      source: "daemonDistill",
+      createdAt: "2026-12-23T12:00:00+08:00",
+      scheduledWindow: "12:30",
+      payloadPreview: {
+        kind: "high_risk_rule_change",
+        proposalType: "add_l0",
+        tier: "daily",
+        matchType: "list_id",
+        matchValue:
+          "jsonlee12138/blog-weekly-webhook <blog-weekly-webhook.jsonlee12138.github.com>",
+        targetCategoryId: "cat-66414bfe200c4a7b8d5bc7a93c64f624",
+        targetCategoryName: "研发通知",
+        targetCategoryColor: "indigo",
+        targetCategoryDefaultUrgency: "digest",
+        targetUrgency: "instant",
+        riskReasonCode: "urgencyInstant",
+        sampleTotalCount: 3,
+        sampleMessages: [
+          {
+            id: "msg-webhook-1",
+            accountId: "acc-1",
+            folderRole: "inbox",
+            subject: "Re: [blog-weekly-webhook] Weekly digest sent",
+            fromName: "GitHub",
+            fromEmail: "notifications@github.com",
+            receivedAt: "2026-12-22T10:00:00+08:00",
+          },
+        ],
+      },
+    };
+
+    const transport = new BrowserMockTransport({ pendingApprovals: [ruleProposal] });
+    renderApprovalDialog({ proposals: [ruleProposal] }, transport);
+
+    const dialog = await screen.findByRole("dialog", { name: "待审批" });
+    expect(within(dialog).getByText("建议新增自动归类规则")).toBeInTheDocument();
+    expect(within(dialog).getByText("基于 3 封样本")).toBeInTheDocument();
+    expect(within(dialog).getByText("研发通知")).toBeInTheDocument();
+    expect(within(dialog).getByText("jsonlee12138/blog-weekly-webhook")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("blog-weekly-webhook.jsonlee12138.github.com"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("设为「即时通知」会立即推送系统提醒，需人工确认"),
+    ).toBeInTheDocument();
+    expect(dialog.textContent).not.toContain("cat-66414bfe200c4a7b8d5bc7a93c64f624");
+    expect(dialog.textContent).not.toContain("Daily distillation:");
+    expect(dialog.textContent).not.toContain("逐条勾选");
+  });
+
+  it("jumps to sample message via focusMessageInMainWindow in window mode", async () => {
+    const user = userEvent.setup();
+
+    const ruleProposal: ApprovalProposalSummary = {
+      id: "prop-rule-jump-1",
+      kind: "highRiskRuleChange",
+      title: "raw internal title",
+      affectedCount: 1,
+      source: "daemonDistill",
+      createdAt: "2026-12-23T12:00:00+08:00",
+      scheduledWindow: null,
+      payloadPreview: {
+        kind: "high_risk_rule_change",
+        proposalType: "add_l0",
+        matchType: "sender",
+        matchValue: "alerts@example.com",
+        targetCategoryName: "研发通知",
+        targetUrgency: "instant",
+        riskReasonCode: "urgencyInstant",
+        sampleTotalCount: 1,
+        sampleMessages: [
+          {
+            id: "msg-jump-1",
+            accountId: "acc-work",
+            folderRole: "archive",
+            subject: "Alert Sample Subject",
+            fromName: "Alert Bot",
+            fromEmail: "alerts@example.com",
+            receivedAt: "2026-12-23T08:00:00+08:00",
+          },
+        ],
+      },
+    };
+
+    const focusSpy = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    const transport: TuulikTransport = Object.assign(
+      new BrowserMockTransport({ pendingApprovals: [ruleProposal] }),
+      { focusMessageInMainWindow: focusSpy },
+    );
+
+    render(
+      <AppProviders
+        queryClient={createTestQueryClient()}
+        transport={transport}
+        defaultThemePreference="light"
+      >
+        <ApprovalReviewView
+          mode="window"
+          onClose={onClose}
+          proposals={[ruleProposal]}
+          isLoading={false}
+          error={null}
+          onRefetch={vi.fn()}
+        />
+      </AppProviders>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "查看样本邮件：Alert Sample Subject" }));
+    expect(focusSpy).toHaveBeenCalledWith({
+      messageId: "msg-jump-1",
+      accountId: "acc-work",
+      folderRole: "archive",
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("navigates in-app and closes dialog when clicking a sample email in dialog mode", async () => {
+    const user = userEvent.setup();
+
+    const ruleProposal: ApprovalProposalSummary = {
+      id: "prop-rule-dialog-jump",
+      kind: "highRiskRuleChange",
+      title: "raw internal title",
+      affectedCount: 1,
+      source: "daemonDistill",
+      createdAt: "2026-12-23T12:00:00+08:00",
+      scheduledWindow: null,
+      payloadPreview: {
+        kind: "high_risk_rule_change",
+        proposalType: "add_l0",
+        matchType: "sender",
+        matchValue: "alerts@example.com",
+        targetCategoryName: "研发通知",
+        targetUrgency: "instant",
+        riskReasonCode: "urgencyInstant",
+        sampleTotalCount: 1,
+        sampleMessages: [
+          {
+            id: "msg-dialog-jump-1",
+            accountId: "acc-work",
+            folderRole: "inbox",
+            subject: "Dialog Jump Sample",
+            fromName: "Alert Bot",
+            fromEmail: "alerts@example.com",
+            receivedAt: "2026-12-23T08:00:00+08:00",
+          },
+        ],
+      },
+    };
+
+    const onOpenChange = vi.fn();
+    renderApprovalDialog({ proposals: [ruleProposal], onOpenChange });
+
+    const dialog = await screen.findByRole("dialog", { name: "待审批" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "查看样本邮件：Dialog Jump Sample" }),
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("renders resolved category fallback names and clickable samples for deleteCategory and expunge", async () => {
+    const deleteCatProposal: ApprovalProposalSummary = {
+      id: "prop-delcat-preview",
+      kind: "deleteCategory",
+      title: "Delete category",
+      affectedCount: 1,
+      source: "mcpClient",
+      createdAt: "2026-12-23T12:00:00+08:00",
+      scheduledWindow: null,
+      payloadPreview: {
+        kind: "delete_category",
+        categoryId: "cat-old",
+        currentCategoryName: "旧通知",
+        currentCategoryColor: "amber",
+        fallbackCategoryId: "newsletter",
+        fallbackCategoryName: "订阅资讯",
+        fallbackCategoryColor: "slate",
+        affectedMessageCount: 12,
+      },
+    };
+
+    renderApprovalDialog({ proposals: [deleteCatProposal] });
+
+    const dialog = await screen.findByRole("dialog", { name: "待审批" });
+    expect(within(dialog).getByText("删除分类「旧通知」")).toBeInTheDocument();
+    expect(within(dialog).getByText("影响 12 封邮件")).toBeInTheDocument();
+    expect(within(dialog).getByText("订阅资讯")).toBeInTheDocument();
+    expect(dialog.textContent).not.toContain("cat-old");
   });
 });

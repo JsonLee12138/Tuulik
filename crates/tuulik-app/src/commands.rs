@@ -46,7 +46,8 @@ use tuulik_core::{
     LocalLlmTier, MarkMessageReadResponseDto, MarkMessageTriageRequest,
     MarkMessageTriageResponseDto, MarkNotSpamRequest, MessageBehaviorAction,
     MessageDetailDto, MessageFolderActionResponseDto, MessageListResponseDto,
-    MessageSearchHitDto, NotificationPolicyDto, PlanCleanupRequest,
+    MessageSearchHitDto, NotificationActionIntent, NotificationPolicyDto,
+    NotificationTarget, NotificationTargetKind, PlanCleanupRequest,
     ProbeAcpConnectionResponseDto, ProbeAiSlotRequest, ProbeAiSlotResponseDto,
     ProviderDetectionDto, ReauthorizeAccountRequest,
     RecordMessageBehaviorRequest, RecordMessageBehaviorResponseDto,
@@ -2106,6 +2107,39 @@ pub async fn close_approval_window(app: AppHandle) -> Result<(), String> {
         }
     })
     .map_err(|err| err.to_string())
+}
+
+/// Focus or recreate the main workbench window and navigate directly to a
+/// specific message (e.g., when clicking a sample email inside the dedicated
+/// `approval-review` window).
+#[tauri::command]
+pub async fn focus_message_in_main_window(
+    state: State<'_, AppState>,
+    message_id: String,
+    account_id: Option<String>,
+    folder_role: Option<String>,
+) -> Result<(), String> {
+    let trimmed = message_id.trim();
+    if trimmed.is_empty() {
+        return Err("messageId must not be empty".to_owned());
+    }
+    let jump_id = format!("approval-jump-{}", uuid::Uuid::new_v4());
+    state
+        .notification_sink
+        .handle_notification_activated_with_target(
+            &jump_id,
+            Some(NotificationTarget {
+                kind: NotificationTargetKind::Message,
+                account_id,
+                folder_role,
+                category_id: None,
+                message_id: Some(trimmed.to_owned()),
+                action_intent: Some(NotificationActionIntent::OpenMessage),
+                digest_batch_id: None,
+                failed_reply_id: None,
+            }),
+        );
+    Ok(())
 }
 
 /// Phase 4B Wave 1 (`JSO-392`): list `audit_logs` entries.
