@@ -321,10 +321,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: aarch64, target: aarch64-apple-darwin, lipo: arm64 }
-          - { arch: x86_64, target: x86_64-apple-darwin, lipo: x86_64 }
-    runs-on: macos-15
-    timeout-minutes: 50
+          - { runner: macos-15, arch: aarch64, target: aarch64-apple-darwin, lipo: arm64 }
+          - { runner: macos-15-intel, arch: x86_64, target: x86_64-apple-darwin, lipo: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
     env:
       # Signing happens only when the repository has these secrets; without them
       # the app is signed ad hoc.
@@ -351,10 +351,6 @@ jobs:
           shared-key: "tuulik-release-crates-${{ runner.os }}-${{ runner.arch }}"
           cache-targets: false
           save-if: true
-
-      - name: Add Rust target
-        if: matrix.target == 'x86_64-apple-darwin'
-        run: rustup target add ${{ matrix.target }}
 
       - name: Pre-build secret leak check
         run: cargo xtask check-secrets --require-web-dist
@@ -410,13 +406,11 @@ jobs:
             fi
           done
 
-          if [ "$ARCH" = "aarch64" ]; then
-            actual_ver="$("target/bundle/${APP_DIR_NAME}/Contents/MacOS/tuulik" --version)"
-            expected_ver="tuulik ${VERSION} (stable)"
-            if [ "$actual_ver" != "$expected_ver" ]; then
-              echo "expected '$expected_ver', got '$actual_ver'" >&2
-              exit 1
-            fi
+          actual_ver="$("target/bundle/${APP_DIR_NAME}/Contents/MacOS/tuulik" --version)"
+          expected_ver="tuulik ${VERSION} (stable)"
+          if [ "$actual_ver" != "$expected_ver" ]; then
+            echo "expected '$expected_ver', got '$actual_ver'" >&2
+            exit 1
           fi
 
           for ext in zip dmg; do
