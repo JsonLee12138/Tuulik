@@ -942,6 +942,18 @@ export class TauriTransport implements TuulikTransport {
     return this.invoker<void>(TUULIK_COMMANDS.closeApprovalWindow);
   }
 
+  focusMessageInMainWindow(params: {
+    messageId: string;
+    accountId?: string | null;
+    folderRole?: string | null;
+  }): Promise<void> {
+    return this.invoker<void>(TUULIK_COMMANDS.focusMessageInMainWindow, {
+      messageId: params.messageId,
+      accountId: params.accountId ?? null,
+      folderRole: params.folderRole ?? null,
+    });
+  }
+
   listAuditLogs(input: ListAuditLogsInput = {}): Promise<ListAuditLogsResult> {
     return this.invoker<ListAuditLogsResult>(
       TUULIK_COMMANDS.listAuditLogs,

@@ -6,6 +6,7 @@ import { requestReauthorizeAccount } from "@/hooks/use-daemon-events";
 import { useTuulikTransport } from "@/services/transport/context";
 import {
   NotificationNavigationContext,
+  type NavigateToMessageTarget,
   type NotificationNavigationContextValue,
   type NotificationNavigationListener,
 } from "./notification-navigation-context";
@@ -35,6 +36,7 @@ export function NotificationNavigationProvider({
   const pendingRef = useRef<NotificationNavigationEvent | null>(null);
   const listenersRef = useRef<Set<NotificationNavigationListener>>(new Set());
   const seenIdsRef = useRef<Set<string>>(new Set());
+  const jumpSeqRef = useRef(0);
 
   const routerRef = useRef(maybeRouter);
   useEffect(() => {
@@ -170,12 +172,36 @@ export function NotificationNavigationProvider({
     };
   }, [dispatchNavigation, enableEventListener, listenFn, transport]);
 
+  const navigateToMessage = useCallback(
+    (target: NavigateToMessageTarget) => {
+      const messageId = target.messageId.trim();
+
+      if (!messageId) {
+        return;
+      }
+
+      dispatchNavigation({
+        notificationId: `in-app-jump:${Date.now()}:${++jumpSeqRef.current}`,
+        target: {
+          kind: "message",
+          messageId,
+          accountId: target.accountId ?? null,
+          folderRole: target.folderRole ?? null,
+          categoryId: null,
+          actionIntent: "openMessage",
+        },
+      });
+    },
+    [dispatchNavigation],
+  );
+
   const value = useMemo<NotificationNavigationContextValue>(
     () => ({
       peekPendingNavigation,
       subscribeNavigation,
+      navigateToMessage,
     }),
-    [peekPendingNavigation, subscribeNavigation],
+    [navigateToMessage, peekPendingNavigation, subscribeNavigation],
   );
 
   return (

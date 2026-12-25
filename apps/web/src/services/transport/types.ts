@@ -1632,6 +1632,7 @@ export const TUULIK_COMMANDS = {
   consumePendingApprovalReview: "consume_pending_approval_review",
   openApprovalWindow: "open_approval_window",
   closeApprovalWindow: "close_approval_window",
+  focusMessageInMainWindow: "focus_message_in_main_window",
   listAuditLogs: "list_audit_logs",
   undoAuditAction: "undo_audit_action",
   getCliInstallStatus: "get_cli_install_status",
@@ -2026,6 +2027,11 @@ export interface TuulikTransport {
   consumePendingApprovalReview?(): Promise<ApprovalReviewWakePayload | null>;
   openApprovalWindow?(): Promise<void>;
   closeApprovalWindow?(): Promise<void>;
+  focusMessageInMainWindow?(params: {
+    messageId: string;
+    accountId?: string | null;
+    folderRole?: string | null;
+  }): Promise<void>;
   listAuditLogs(input?: ListAuditLogsInput): Promise<ListAuditLogsResult>;
   undoAuditAction(input: UndoAuditActionInput): Promise<UndoAuditActionResult>;
   getCliInstallStatus(): Promise<CliInstallStatus>;

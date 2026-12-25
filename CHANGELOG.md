@@ -2,6 +2,19 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.4.1-beta.2] - 2026-12-24
+
+### Improvements
+
+- Hydrate rich read-time `payloadPreview` metadata across all approval kinds in `tuulik-core` (`highRiskRuleChange`, `highRiskUnsubscribe`, `expungeMessages`, `bulkCrossCategoryDelete`, `updateCategory`, `deleteCategory`, and `sendEmail`) so existing queued proposals display resolved category names/colors, urgency diffs, rule hit/correction stats, risk reasons, and real sample emails without requiring DB migrations or breaking dedup/cooldown.
+- Upgrade `ActionConfirmPreview` and `ApprovalReviewView` with localized human-readable titles, structured match/effect/reason blocks, `List-Id` name/address splitting, accurate scope badges, context-aware non-batch/non-destructive banners, collapsible reviewer notes, and full `zh-CN` / `en` localization.
+- Add cross-window `focus_message_in_main_window` Tauri command and `NotificationNavigationProvider.navigateToMessage` so clicking any sample email in an approval card jumps directly to that message in the workbench (both in-app dialog and standalone `approval-review` window).
+
+### Fixes
+
+- Fix `highRiskUnsubscribe` approval preview missing `fromEmail` for monthly distillation `suggest_unsub` payloads (`senderEmail`).
+- Build macOS `x86_64` release artifacts natively on `macos-15-intel` (`1ed1489`).
+
 ## [1.4.1-beta.1] - 2026-12-23
 
 ### Features

@@ -4431,7 +4431,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "r-updater"
-version = "1.4.1-beta.1"
+version = "1.4.1-beta.2"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -6453,7 +6453,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tuulik-ai"
-version = "1.4.1-beta.1"
+version = "1.4.1-beta.2"
 dependencies = [
  "ai-dock",
  "ort",
@@ -6474,7 +6474,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-app"
-version = "1.4.1-beta.1"
+version = "1.4.1-beta.2"
 dependencies = [
  "ai-dock",
  "base64 0.22.1",
@@ -6508,7 +6508,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-core"
-version = "1.4.1-beta.1"
+version = "1.4.1-beta.2"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -6530,7 +6530,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-daemon"
-version = "1.4.1-beta.1"
+version = "1.4.1-beta.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6559,7 +6559,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-mail"
-version = "1.4.1-beta.1"
+version = "1.4.1-beta.2"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
@@ -7748,7 +7748,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.4.1-beta.1"
+version = "1.4.1-beta.2"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

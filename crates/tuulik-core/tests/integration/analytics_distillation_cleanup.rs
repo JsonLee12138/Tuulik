@@ -2755,3 +2755,228 @@ fn monthly_distillation_cas_and_fallback_preserve_manual_profile_edits() {
         long_manual.trim()
     );
 }
+
+#[test]
+fn list_pending_approvals_hydrates_rich_previews_for_all_kinds() {
+    let mut storage = Storage::open_in_memory().expect("db");
+    let now = 1_780_000_000_i64;
+    seed_account(&storage, "acc-1", "me@163.com", now - DAY_SECS);
+    storage
+        .upsert_category(&tuulik_core::NewCategory {
+            id: "cat-webhook-test".to_owned(),
+            name: "研发通知".to_owned(),
+            description_prompt: "Webhook events".to_owned(),
+            default_urgency: Urgency::Digest,
+            color_token: "indigo".to_owned(),
+            sort_order: 90,
+            is_builtin: false,
+        })
+        .expect("insert category");
+
+    for i in 0..3 {
+        let mid = format!("hydr-list-{i}");
+        seed_message(
+            &storage,
+            &mid,
+            "acc-1",
+            1000 + i,
+            "notifications@github.com",
+            &format!("Webhook Push #{i}"),
+            "cat-webhook-test",
+            Urgency::Instant,
+            false,
+            false,
+            None,
+            now - (i + 1) * 600,
+        );
+        record_ledger(
+            &storage,
+            &format!("ar-hydr-{i}"),
+            &mid,
+            "acc-1",
+            "notifications@github.com",
+            &format!("Webhook Push #{i}"),
+            Some("blog-webhook <blog-webhook.example.github.com>"),
+            TriageSource::L2Llm,
+            None,
+            "cat-webhook-test",
+            Urgency::Instant,
+            0.97,
+            false,
+            100,
+            400,
+            40,
+            now - (i + 1) * 600,
+        );
+    }
+
+    // 1. Daily distillation `add_l0` high-risk rule change hydrates category + samples.
+    let policy = BatchedApprovalPolicy::default();
+    let run = storage
+        .run_distillation(DistillationTier::Daily, &policy, "02:30", now)
+        .expect("daily run");
+    assert_eq!(run.proposals_queued, 1);
+
+    // 2. Failing rule + `demote_l0` proposal hydrates hit/correction stats from `rules`.
+    storage
+        .insert_rule(&NewRule {
+            id: "rule-hydr-demote".to_owned(),
+            match_type: RuleMatchType::Sender,
+            match_value: "alerts@demo.example".to_owned(),
+            account_scope: None,
+            target_category_id: "cat-webhook-test".to_owned(),
+            urgency_override: Some(Urgency::Digest),
+            source: RuleSource::DailyDistill,
+            pinned: false,
+            priority: 100,
+            created_at: now - 5 * DAY_SECS,
+        })
+        .expect("insert rule");
+    storage
+        .enqueue_approval(&tuulik_core::NewApprovalProposal {
+            id: "prop-hydr-demote".to_owned(),
+            kind: tuulik_core::ApprovalKind::HighRiskRuleChange,
+            title: "Demote failing L0 rule `alerts@demo.example`".to_owned(),
+            affected_count: 2,
+            source: tuulik_core::ApprovalSource::DaemonDistill,
+            payload_json: serde_json::json!({
+                "proposalType": "demote_l0",
+                "distillationProposalId": "",
+                "runId": run.id,
+                "ruleId": "rule-hydr-demote",
+                "sampleMessageIds": ["hydr-list-0"]
+            })
+            .to_string(),
+            urgent_interactive: false,
+            created_at: "2026-12-23T01:00:00Z".to_owned(),
+            scheduled_window: None,
+        })
+        .expect("enqueue demote");
+
+    // 3. Monthly `suggest_unsub` uses `senderEmail` -> hydrated into `fromEmail`.
+    storage
+        .enqueue_approval(&tuulik_core::NewApprovalProposal {
+            id: "prop-hydr-unsub".to_owned(),
+            kind: tuulik_core::ApprovalKind::HighRiskUnsubscribe,
+            title: "Dormant source".to_owned(),
+            affected_count: 5,
+            source: tuulik_core::ApprovalSource::DaemonDistill,
+            payload_json: serde_json::json!({
+                "proposalType": "suggest_unsub",
+                "senderEmail": "dormant@news.example",
+                "targetCategoryId": "newsletter",
+                "sampleMessageIds": ["hydr-list-1"]
+            })
+            .to_string(),
+            urgent_interactive: false,
+            created_at: "2026-12-23T01:05:00Z".to_owned(),
+            scheduled_window: None,
+        })
+        .expect("enqueue unsub");
+
+    // 4. `delete_category` resolves current + fallback category names and message count.
+    storage
+        .enqueue_approval(&tuulik_core::NewApprovalProposal {
+            id: "prop-hydr-delcat".to_owned(),
+            kind: tuulik_core::ApprovalKind::DeleteCategory,
+            title: "Delete category".to_owned(),
+            affected_count: 1,
+            source: tuulik_core::ApprovalSource::McpClient,
+            payload_json: serde_json::json!({
+                "categoryId": "cat-webhook-test",
+                "fallbackCategoryId": "newsletter"
+            })
+            .to_string(),
+            urgent_interactive: false,
+            created_at: "2026-12-23T01:10:00Z".to_owned(),
+            scheduled_window: None,
+        })
+        .expect("enqueue delete_category");
+
+    // 5. `expunge_messages` hydrates clickable sample message previews.
+    storage
+        .enqueue_approval(&tuulik_core::NewApprovalProposal {
+            id: "prop-hydr-expunge".to_owned(),
+            kind: tuulik_core::ApprovalKind::ExpungeMessages,
+            title: "Expunge 2 messages".to_owned(),
+            affected_count: 2,
+            source: tuulik_core::ApprovalSource::McpClient,
+            payload_json: serde_json::json!({
+                "action": "expunge",
+                "messageIds": ["hydr-list-0", "hydr-list-2"],
+                "reason": "Old noise"
+            })
+            .to_string(),
+            urgent_interactive: false,
+            created_at: "2026-12-23T01:15:00Z".to_owned(),
+            scheduled_window: None,
+        })
+        .expect("enqueue expunge");
+
+    let pending = storage.list_pending_approvals().expect("pending");
+    assert_eq!(pending.len(), 5);
+
+    let add_rule = pending
+        .iter()
+        .find(|p| {
+            p.kind == tuulik_core::ApprovalKind::HighRiskRuleChange
+                && p.id != "prop-hydr-demote"
+        })
+        .expect("add_l0 proposal");
+    let add_prev = add_rule.payload_preview.as_ref().expect("add preview");
+    assert_eq!(add_prev["proposalType"], "add_l0");
+    assert_eq!(add_prev["matchType"], "list_id");
+    assert_eq!(add_prev["targetCategoryName"], "研发通知");
+    assert_eq!(add_prev["targetCategoryColor"], "indigo");
+    assert_eq!(add_prev["targetCategoryDefaultUrgency"], "digest");
+    assert_eq!(add_prev["targetUrgency"], "instant");
+    assert_eq!(add_prev["riskReasonCode"], "urgencyInstant");
+    assert_eq!(add_prev["tier"], "daily");
+    assert_eq!(add_prev["sampleMessages"].as_array().unwrap().len(), 3);
+    assert_eq!(add_prev["sampleMessages"][0]["accountId"], "acc-1");
+    assert_eq!(add_prev["sampleMessages"][0]["folderRole"], "inbox");
+
+    let demote = pending
+        .iter()
+        .find(|p| p.id == "prop-hydr-demote")
+        .expect("demote");
+    let demote_prev = demote.payload_preview.as_ref().expect("demote preview");
+    assert_eq!(demote_prev["proposalType"], "demote_l0");
+    assert_eq!(demote_prev["matchType"], "sender");
+    assert_eq!(demote_prev["matchValue"], "alerts@demo.example");
+    assert_eq!(demote_prev["targetCategoryName"], "研发通知");
+    assert_eq!(demote_prev["riskReasonCode"], "demoteFailingRule");
+    assert_eq!(demote_prev["ruleHitCount"], 0);
+    assert_eq!(demote_prev["ruleCorrectionCount"], 0);
+
+    let unsub = pending
+        .iter()
+        .find(|p| p.id == "prop-hydr-unsub")
+        .expect("unsub");
+    let unsub_prev = unsub.payload_preview.as_ref().expect("unsub preview");
+    assert_eq!(unsub_prev["fromEmail"], "dormant@news.example");
+    assert_eq!(unsub_prev["targetCategoryName"], "Newsletters");
+    assert_eq!(unsub_prev["sampleMessages"].as_array().unwrap().len(), 1);
+
+    let delcat = pending
+        .iter()
+        .find(|p| p.id == "prop-hydr-delcat")
+        .expect("delcat");
+    let delcat_prev = delcat.payload_preview.as_ref().expect("delcat preview");
+    assert_eq!(delcat_prev["currentCategoryName"], "研发通知");
+    assert_eq!(delcat_prev["fallbackCategoryName"], "Newsletters");
+    assert_eq!(delcat_prev["affectedMessageCount"], 3);
+
+    let expunge = pending
+        .iter()
+        .find(|p| p.id == "prop-hydr-expunge")
+        .expect("expunge");
+    let expunge_prev =
+        expunge.payload_preview.as_ref().expect("expunge preview");
+    assert_eq!(expunge_prev["totalCount"], 2);
+    assert_eq!(expunge_prev["sampleMessages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        expunge_prev["sampleMessages"][0]["subject"],
+        "Webhook Push #0"
+    );
+}
