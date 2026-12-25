@@ -202,6 +202,16 @@ export function GeneralSettingsPanel({ onStartOnboardingTour }: GeneralSettingsP
       label: t("common:language.options.en.label"),
       description: t("common:language.options.en.description"),
     },
+    {
+      value: "ja",
+      label: t("common:language.options.ja.label"),
+      description: t("common:language.options.ja.description"),
+    },
+    {
+      value: "ko",
+      label: t("common:language.options.ko.label"),
+      description: t("common:language.options.ko.description"),
+    },
   ];
 
   const [breezeSoundEnabled, setBreezeSoundEnabled] = useBreezePullSoundPreference();

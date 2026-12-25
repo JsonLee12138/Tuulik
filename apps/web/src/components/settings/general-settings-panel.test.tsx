@@ -46,6 +46,19 @@ describe("GeneralSettingsPanel", () => {
     expect(window.localStorage.getItem("tuulik.locale")).toBe("system");
   });
 
+  it("switches interface language to Japanese and Korean", async () => {
+    const user = userEvent.setup();
+    window.localStorage.removeItem("tuulik.locale");
+
+    renderWithProviders(<GeneralSettingsPanel />);
+
+    await user.click(await screen.findByRole("button", { name: /日本語/ }));
+    expect(window.localStorage.getItem("tuulik.locale")).toBe("ja");
+
+    await user.click(screen.getByRole("button", { name: /한국어/ }));
+    expect(window.localStorage.getItem("tuulik.locale")).toBe("ko");
+  });
+
   it("defaults external link preference to 'ask' and allows switching to 'open' and 'copy'", async () => {
     const user = userEvent.setup();
     window.localStorage.removeItem("tuulik.externalLinkAction");

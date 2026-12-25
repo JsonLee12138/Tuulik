@@ -27,6 +27,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
+import { toBcp47Locale } from "@/lib/i18n";
 import { getLocalizedCategoryName } from "@/lib/i18n-labels";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
 import type { AccountSummary, DigestBatchMessageDto } from "@/services/transport";
@@ -49,7 +50,7 @@ function formatEpochTime(epochSeconds: number, justNowLabel: string, locale: str
   }
 
   const date = new Date(epochSeconds * 1000);
-  const timeLocale = locale.startsWith("en") ? "en-US" : "zh-CN";
+  const timeLocale = toBcp47Locale(locale);
 
   return date.toLocaleTimeString(timeLocale, {
     hour: "2-digit",

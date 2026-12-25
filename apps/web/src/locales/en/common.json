@@ -17,6 +17,14 @@
       "en": {
         "label": "English",
         "description": "Display the workspace and settings in English."
+      },
+      "ja": {
+        "label": "日本語",
+        "description": "Display the workspace and settings in Japanese."
+      },
+      "ko": {
+        "label": "한국어",
+        "description": "Display the workspace and settings in Korean."
       }
     }
   },

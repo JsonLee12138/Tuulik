@@ -41,7 +41,11 @@ function resolveTrustedSyncFallback(fallback?: string): string {
     return generic;
   }
 
-  if (!i18n.language.startsWith("zh") && CJK_PATTERN.test(trimmed)) {
+  if (
+    !i18n.language.startsWith("zh") &&
+    !i18n.language.startsWith("ja") &&
+    CJK_PATTERN.test(trimmed)
+  ) {
     return generic;
   }
 

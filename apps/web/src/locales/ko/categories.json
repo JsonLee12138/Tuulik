@@ -1,0 +1,12 @@
+{
+  "builtIn": {
+    "verification": "인증 코드 및 보안 알림",
+    "work": "핵심 업무 메일",
+    "finance": "청구서 및 클라우드 요금",
+    "collab": "코드 및 협업 업데이트",
+    "order": "주문 및 배송",
+    "newsletter": "구독 및 기술 뉴스레터",
+    "promo": "마케팅",
+    "spam": "스팸 메일"
+  }
+}

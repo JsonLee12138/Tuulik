@@ -1,0 +1,14 @@
+{
+  "copyAction": {
+    "label": "認証コードをコピー",
+    "copying": "コピー中..."
+  },
+  "copyToast": {
+    "successTitle": "認証コードをコピーしました",
+    "successDescription": "クリップボードにコピーしました。そのまま貼り付けできます",
+    "unavailableTitle": "コピーできる認証コードがありません",
+    "unavailableDescription": "メール本文で認証コードを確認してください",
+    "errorTitle": "認証コードのコピーに失敗しました",
+    "errorDescription": "クリップボードに書き込めませんでした。しばらくして再試行してください"
+  }
+}

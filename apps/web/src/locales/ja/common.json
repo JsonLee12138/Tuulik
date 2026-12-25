@@ -1,0 +1,58 @@
+{
+  "app": {
+    "title": "Tuulik · 風鈴"
+  },
+  "language": {
+    "cardTitle": "表示言語",
+    "cardDescription": "Tuulik の表示言語を選択します。切り替えはすぐに反映され、自動保存されます。",
+    "options": {
+      "system": {
+        "label": "システムに合わせる",
+        "description": "OS の優先言語に自動で合わせます。"
+      },
+      "zhCN": {
+        "label": "简体中文",
+        "description": "ワークスペースと設定を簡体字中国語で表示します。"
+      },
+      "en": {
+        "label": "English",
+        "description": "ワークスペースと設定を英語で表示します。"
+      },
+      "ja": {
+        "label": "日本語",
+        "description": "ワークスペースと設定を日本語で表示します。"
+      },
+      "ko": {
+        "label": "한국어",
+        "description": "ワークスペースと設定を韓国語で表示します。"
+      }
+    }
+  },
+  "time": {
+    "justNow": "たった今",
+    "minutesAgo": "{{count}}分前",
+    "hoursAgo": "{{count}}時間前",
+    "yesterday": "昨日"
+  },
+  "providerRegion": {
+    "china": "国内プロバイダー",
+    "overseas": "海外プロバイダー",
+    "custom": "カスタムプロバイダー"
+  },
+  "authModes": {
+    "oauth2Pkce": "ブラウザ認証",
+    "appPassword": "クライアント認証コード",
+    "basicTls": "基本 TLS パスワード"
+  },
+  "providers": {
+    "netease_163": "NetEase 163",
+    "netease_126": "NetEase 126",
+    "netease_yeah": "NetEase Yeah",
+    "qq": "QQ メール",
+    "exmail": "Tencent 企業メール",
+    "alimail": "Alibaba メール",
+    "feishu": "Feishu メール",
+    "sina": "Sina メール",
+    "custom": "自前サーバー"
+  }
+}

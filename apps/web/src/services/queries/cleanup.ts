@@ -55,7 +55,11 @@ function resolveTrustedCleanupFallback(fallback?: string): string {
     return generic;
   }
 
-  if (!i18n.language.startsWith("zh") && CJK_PATTERN.test(trimmed)) {
+  if (
+    !i18n.language.startsWith("zh") &&
+    !i18n.language.startsWith("ja") &&
+    CJK_PATTERN.test(trimmed)
+  ) {
     return generic;
   }
 
@@ -64,7 +68,7 @@ function resolveTrustedCleanupFallback(fallback?: string): string {
 
 /**
  * Formats cleanup preview, execution, and per-message errors into natural
- * localized copy (`zh-CN` / `en`) while redacting credentials and preventing
+ * localized copy (`zh-CN` / `en` / `ja` / `ko`) while redacting credentials and preventing
  * raw backend/English validation strings from leaking to end users.
  */
 export function formatCleanupError(cause: unknown, fallback?: string): string {

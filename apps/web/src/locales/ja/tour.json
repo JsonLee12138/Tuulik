@@ -1,0 +1,74 @@
+{
+  "actions": {
+    "next": "次へ",
+    "prev": "前へ",
+    "done": "ガイドを完了",
+    "skip": "ガイドをスキップ",
+    "closeAria": "ガイドを閉じる",
+    "goToAiEngine": "AI エンジンへ",
+    "backToWorkbench": "ワークベンチに戻る"
+  },
+  "resumeBar": {
+    "pausedLabel": "初心者ガイドを一時停止（{{current}} / {{total}}）",
+    "assistantLabel": "AI アシスタントを体験中（{{current}} / {{total}}）",
+    "resume": "再開する",
+    "continueNext": "次へ進む",
+    "exit": "終了"
+  },
+  "steps": {
+    "welcome": {
+      "title": "Tuulik（風鈴）へようこそ",
+      "description": "プライバシーを重視した複数メールのスマートワークベンチです。約 1 分でアカウント接続、AI モデル設定、主要機能を案内します。ハイライト部分は実際にクリックして試せます。"
+    },
+    "mailboxes": {
+      "title": "メールアカウントを接続",
+      "description": "「アカウントを追加」から Gmail、Outlook、QQ、NetEase 163、iCloud、企業メールを接続できます。先に接続して同期をバックグラウンドで走らせてから、次の AI 設定に進むのがおすすめです。",
+      "tryHint": "「アカウントを追加」をそのまま試せます。ダイアログを閉じるとこのステップに戻ります"
+    },
+    "aiDecisionModel": {
+      "title": "AI モデル ①：意思決定モデル",
+      "badge": "任意の加速器 · 必須ではありません",
+      "description": "ミリ秒単位の事前分類です。内蔵 Laya ローカル ONNX（INT8 約 326 MB、HF-Mirror 対応、本文は端末から出ません）。確信度が低い場合は下の大規模モデルに渡します。オフでも全機能は使えます。",
+      "tryHint": "スイッチ、ミラー、ダウンロードをそのまま操作できます"
+    },
+    "aiGenerativeModel": {
+      "title": "AI モデル ②：思考モデル（大規模モデル）",
+      "badge": "必須",
+      "description": "詳細分類、翻訳、AI アシスタントの中核です。「内蔵ローカルモデル」を選び、ModelScope から無料の Qwen3.5 をワンクリックで取得できます（5 分アイドルで 0 MB まで休眠）。クラウド API、Ollama、ローカル AI CLI も使えます。下の「AI 設定を保存」を押してください。",
+      "compareThinkingLabel": "思考モデル（大規模モデル）",
+      "compareThinkingDesc": "必須の主力 · 詳細分類、翻訳、アシスタント対話",
+      "compareDecisionLabel": "意思決定モデル（Laya / Jev）",
+      "compareDecisionDesc": "任意の加速 · ミリ秒の事前分類、不明なときは思考モデルへ",
+      "tryHint": "モデルのダウンロードや Key 入力のあと、「AI 設定を保存」を押してください"
+    },
+    "categories": {
+      "title": "AI 分類の追加と編集",
+      "description": "「追加」でカスタム分類を作り、振り分けプロンプトと通知レベル（Instant / Digest / Silent）を設定します。行にホバーすると編集・削除できます。閲覧中の手動変更もルールとして蓄積されます。",
+      "tryHint": "「追加」や分類の編集を試せます。完了するとガイドに戻ります"
+    },
+    "batchTriage": {
+      "title": "AI 一括分類",
+      "description": "アカウントと思考モデルの準備ができたら、ここから「未分類」「未読」「すべてのメール」を一括分類して受信トレイを整理できます。",
+      "tryHint": "展開して 3 つの整理範囲を確認できます"
+    },
+    "translation": {
+      "title": "メールとスレッドの翻訳",
+      "description": "対象言語を選んで「翻訳」を押すと、現在のメールまたはスレッド全体を翻訳できます。「原文 / 訳文」の切替ができ、バックグラウンド翻訳中も閲覧を続けられます。",
+      "emptyDescription": "メールを開いたあと、閲覧エリア右上で対象言語を選んで「翻訳」を押すと、1 通またはスレッド全体を翻訳できます。",
+      "previewLocation": "位置の例 · 閲覧エリア右上",
+      "previewLang": "日本語 ▾",
+      "previewAction": "翻訳",
+      "tryHint": "対象言語の切替や「翻訳」をそのまま試せます"
+    },
+    "assistant": {
+      "title": "AI アシスタント",
+      "description": "右下のフローティングボタンは端に沿って上下にドラッグできます。読んでいるメールの文脈を把握し、要約、返信下書き、ToDo 抽出、過去メール検索、分類ルール提案ができます。しまってもバックグラウンドで動き続けます。",
+      "tryHint": "開いて試せます。しまうとガイドに戻ります"
+    },
+    "commandPalette": {
+      "title": "グローバルコマンドパレット ⌘K",
+      "description": "いつでも ⌘K（Windows / Linux は Ctrl+K）で全アカウント横断検索、ビュー切替、同期や AI 分類、設定ページへの移動ができます。あとから「初心者ガイド」を検索するか、「設定 → 一般と外観」からやり直せます。",
+      "tryHint": "⌘K パネルを開いて試せます。閉じるとこのステップに戻ります"
+    }
+  }
+}

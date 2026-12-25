@@ -1,0 +1,40 @@
+{
+  "trashScope": {
+    "account": "{{account}} · 휴지통",
+    "all": "모든 계정 휴지통"
+  },
+  "deepLinkMissing": {
+    "title": "알림에 해당하는 메일이 없습니다",
+    "description": "메일이 이동되었거나 완전히 삭제되었을 수 있습니다. 대상 메일함 목록을 열었습니다."
+  },
+  "osNotificationPermission": {
+    "title": "시스템 알림 권한이 꺼져 있습니다",
+    "notDeterminedDescription": "메일이 도착할 때 알림을 띄우고 클릭으로 바로 열려면 「시스템 설정 → 알림 → Tuulik」에서 알림을 허용하세요.",
+    "deniedDescription": "「시스템 설정 → 알림 → Tuulik」에서 알림을 허용하면, 데스크톱 알림을 눌러 해당 메일로 바로 이동할 수 있습니다.",
+    "openSettings": "설정으로 이동"
+  },
+  "unsupportedBanner": {
+    "regionLabel": "시스템 알림 실행 환경 안내",
+    "title": "시스템 알림 아이콘과 클릭 열기는 사용할 수 없습니다",
+    "description": "데스크톱 앱 패키지로 실행 중이 아닙니다. 설치된 Tuulik 앱 또는 개발용 앱에서 실행하면 알림을 모두 사용할 수 있습니다.",
+    "openSettings": "알림 설정 보기",
+    "dismiss": "시스템 알림 안내 닫기"
+  },
+  "splitHandle": {
+    "ariaLabel": "메일 목록 너비 조절"
+  },
+  "digestSheet": {
+    "justNow": "방금",
+    "title": "읽지 않은 메일 요약",
+    "description": "이 묶음 알림에 포함된 메일입니다. 본문을 읽거나 바로 회신할 수 있습니다.",
+    "loadingLabel": "메일 요약을 불러오는 중",
+    "errorTitle": "메일 요약을 불러오지 못했습니다",
+    "errorFallback": "이 묶음 메일을 읽을 수 없습니다. 잠시 후 다시 시도하세요.",
+    "retry": "다시 불러오기",
+    "emptyTitle": "표시할 메일이 없습니다",
+    "emptyDescription": "이 알림의 메일이 이동, 보관 또는 정리되었을 수 있습니다.",
+    "noSubject": "(제목 없음)",
+    "openMessage": "메일 보기",
+    "quickReply": "보고 회신하기"
+  }
+}

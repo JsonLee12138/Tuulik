@@ -1,0 +1,85 @@
+{
+  "labels": {
+    "inbox": "모든 메일",
+    "starred": "별표 메일",
+    "archive": "보관함",
+    "spam": "스팸함",
+    "trash": "휴지통",
+    "sent": "보낸 메일",
+    "drafts": "임시보관함",
+    "all": "모든 메일"
+  },
+  "empty": {
+    "inbox": {
+      "title": "받은편지함이 비어 있습니다",
+      "description": "현재 조건에 맞는 메일이 없습니다. 필터를 지우거나 모든 계정을 동기화하세요."
+    },
+    "starred": {
+      "title": "별표 메일이 없습니다",
+      "description": "목록이나 읽기 창에서 별표를 달면 중요한 메일을 여기에서 모아서 볼 수 있습니다."
+    },
+    "archive": {
+      "title": "보관된 메일이 없습니다",
+      "description": "단축키 e 또는 보관 작업으로 정리한 메일이 여기에 저장됩니다."
+    },
+    "spam": {
+      "title": "스팸함이 비어 있습니다",
+      "description": "스팸으로 표시한 메일이 여기로 들어옵니다. 오분류면 받은편지함으로 되돌릴 수 있습니다."
+    },
+    "trash": {
+      "title": "휴지통이 비어 있습니다",
+      "description": "휴지통의 메일은 언제든 받은편지함으로 복원하거나, 검토 후 완전히 삭제할 수 있습니다."
+    },
+    "all": {
+      "title": "메일이 없습니다",
+      "description": "현재 조건에 맞는 메일이 없습니다."
+    }
+  },
+  "sidebar": {
+    "tagline": "풍령",
+    "compose": "메일 쓰기",
+    "composeTooltip": "새 메일 작성",
+    "countModeUnread": "읽지 않음 수 표시 중(클릭하면 전체 수로 전환)",
+    "countModeTotal": "전체 수 표시 중(클릭하면 읽지 않음 수로 전환)",
+    "switchLight": "라이트 테마로 전환",
+    "switchDark": "다크 테마로 전환",
+    "switchSystem": "시스템 테마 따르기",
+    "switchLightTooltip": "라이트 테마로 전환",
+    "switchDarkTooltip": "다크 테마로 전환",
+    "switchSystemTooltip": "시스템 테마 따르기",
+    "commandPalette": "명령 팔레트 및 빠른 이동",
+    "commandPaletteTooltip": "명령 팔레트 및 빠른 이동 (⌘K)",
+    "navLabel": "Tuulik 탐색 모음",
+    "accountsGroup": "메일함",
+    "addAccount": "계정 추가",
+    "unifiedInboxTooltipUnread": "모든 메일 (읽지 않음 {{count}})",
+    "unifiedInboxTooltipTotal": "모든 메일 ({{count}}통)",
+    "accountsLoading": "계정 목록을 불러오는 중",
+    "folderTooltipCount": "{{label}} ({{count}})",
+    "expandFolderAria": "{{label}} 계정 목록 펼치기",
+    "collapseFolderAria": "{{label}} 계정 목록 접기",
+    "folderAccountTooltip": "{{account}} ({{email}}) · {{label}} ({{count}})",
+    "emptyFolderAccounts": "연결된 계정이 없습니다",
+    "categoriesGroup": "분류",
+    "addCategoryAria": "AI 분류 추가",
+    "addCategoryShort": "추가",
+    "editCategoryAria": "분류 {{name}} 편집",
+    "deleteCategoryAria": "분류 {{name}} 삭제",
+    "editCategoryActionAria": "현재 분류 편집",
+    "deleteCategoryActionAria": "현재 분류 삭제",
+    "notificationsButtonAria": "풍령 알림 정책 설정",
+    "notificationsShort": "정책",
+    "categoriesLoading": "분류 목록을 불러오는 중",
+    "categoryTooltip": "{{name}} · {{urgency}} (읽지 않음 {{count}})",
+    "categoryTooltipTotal": "{{name}} · {{urgency}} ({{count}}통)",
+    "categoryUnreadAria": "{{name}} 읽지 않음 {{count}}",
+    "categoryTotalAria": "{{name}} 총 {{count}}통",
+    "contextMenu": {
+      "edit": "메일 설정 편집",
+      "sync": "지금 동기화",
+      "reauthorize": "다시 인증",
+      "delete": "계정 삭제"
+    },
+    "settings": "설정"
+  }
+}
