@@ -199,11 +199,11 @@ impl GuiSessionProbe for OsGuiSessionProbe {
                 !env.ssh_session
             }
             DesktopOs::MacOs => {
-                if env.ssh_session {
-                    return false;
-                }
                 #[cfg(target_os = "macos")]
                 {
+                    if env.ssh_session {
+                        return false;
+                    }
                     let Ok(output) = Command::new("/bin/launchctl")
                         .arg("managername")
                         .stdin(Stdio::null())
@@ -219,7 +219,7 @@ impl GuiSessionProbe for OsGuiSessionProbe {
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    true
+                    !env.ssh_session
                 }
             }
         }

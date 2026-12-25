@@ -157,8 +157,7 @@ pub(super) fn deliver_native_notification(
                 let raw_args = toast_args
                     .as_ref()
                     .and_then(|evt| evt.Arguments().ok())
-                    .map(|h| h.to_string())
-                    .unwrap_or_default();
+                    .map_or_default(|h| h.to_string());
                 match parse_toast_activation_args(&raw_args) {
                     ToastActivationAction::CopyOtp { notification_id } => {
                         sink_arc.handle_copy_otp(&notification_id, None);

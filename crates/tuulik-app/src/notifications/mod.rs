@@ -190,16 +190,14 @@ impl NativeDeliverer for OsNativeDeliverer {
     }
 
     fn can_deliver_ephemeral(&self, sink: &GuiNotificationSink) -> bool {
-        if !self.can_deliver_native(sink) {
-            return false;
-        }
         #[cfg(target_os = "macos")]
         {
-            macos::has_ephemeral_permission_sync()
+            self.can_deliver_native(sink)
+                && macos::has_ephemeral_permission_sync()
         }
         #[cfg(not(target_os = "macos"))]
         {
-            true
+            self.can_deliver_native(sink)
         }
     }
 
