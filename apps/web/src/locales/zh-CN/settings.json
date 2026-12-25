@@ -1081,6 +1081,7 @@
       "refresh": "重新检测",
       "retry": "重试检测",
       "copyCommand": "复制启动命令",
+      "copyPrompt": "复制配置提示词",
       "installCli": "一键安装 CLI",
       "installPlugin": "安装插件与 MCP",
       "installMcpAndSkill": "安装 MCP 与技能",
@@ -1093,7 +1094,16 @@
       "installed": "已完成 {{name}} 的 Tuulik MCP 集成",
       "uninstalled": "已安全移除 {{name}} 中的 Tuulik 集成（其他配置已保留）",
       "commandCopied": "已复制 MCP 启动命令到剪贴板",
+      "promptCopied": "已复制 MCP 配置提示词，可直接粘贴给 AI 助手配置",
       "copyFailed": "复制失败，请检查剪贴板权限"
+    },
+    "prompt": {
+      "intro": "请帮我把 Tuulik MCP 服务添加到你当前使用的 MCP 配置文件中（保留原有配置），不需要调用 Tuulik CLI 的安装命令。",
+      "serverName": "服务名称",
+      "transport": "传输方式",
+      "command": "启动命令",
+      "args": "参数",
+      "jsonHeading": "标准 JSON 配置参考（如你的格式为 TOML/YAML 等，请按对应格式转换）："
     },
     "errors": {
       "loadTitle": "无法检测本机 Agent MCP 集成状态"

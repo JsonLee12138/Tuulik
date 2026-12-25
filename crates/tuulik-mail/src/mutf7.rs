@@ -104,10 +104,8 @@ pub fn decode_mutf7(input: &str) -> Result<String, MailError> {
         }
 
         let mut units = Vec::with_capacity(raw_utf16be.len() / 2);
-        for chunk in raw_utf16be.chunks_exact(2) {
-            if let &[hi, lo] = chunk {
-                units.push(u16::from_be_bytes([hi, lo]));
-            }
+        for &[hi, lo] in raw_utf16be.as_chunks::<2>().0 {
+            units.push(u16::from_be_bytes([hi, lo]));
         }
 
         for decoded in char::decode_utf16(units) {
@@ -206,13 +204,8 @@ fn decode_modified_base64(input: &[u8]) -> Result<Vec<u8>, MailError> {
     }
 
     let mut out = Vec::with_capacity((input.len() * 3) / 4);
-    let mut chunks = input.chunks_exact(4);
-    for chunk in &mut chunks {
-        let &[b0, b1, b2, b3] = chunk else {
-            return Err(MailError::Encoding(
-                "invalid Modified Base64 chunk".to_owned(),
-            ));
-        };
+    let (chunks, rem) = input.as_chunks::<4>();
+    for &[b0, b1, b2, b3] in chunks {
         let s0 = decode_b64_sextet(b0)?;
         let s1 = decode_b64_sextet(b1)?;
         let s2 = decode_b64_sextet(b2)?;
@@ -223,7 +216,6 @@ fn decode_modified_base64(input: &[u8]) -> Result<Vec<u8>, MailError> {
         out.push((s2 << 6) | s3);
     }
 
-    let rem = chunks.remainder();
     match rem {
         [] => {}
         &[b0, b1] => {

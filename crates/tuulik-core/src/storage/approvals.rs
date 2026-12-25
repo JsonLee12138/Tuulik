@@ -983,13 +983,12 @@ impl Storage {
                 let all_ids: Vec<String> = obj
                     .get("messageIds")
                     .and_then(serde_json::Value::as_array)
-                    .map(|arr| {
+                    .map_or_default(|arr| {
                         arr.iter()
                             .filter_map(serde_json::Value::as_str)
                             .map(str::to_owned)
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 let ids: Vec<serde_json::Value> = all_ids
                     .iter()
                     .take(10)

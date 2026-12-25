@@ -155,8 +155,8 @@ const MCP_TARGETS: &[McpTargetDescriptor] = &[
     McpTargetDescriptor {
         canonical_id: "agy",
         fallback_name: "Antigravity CLI",
-        config_rel: &[".gemini", "antigravity", "mcp_config.json"],
-        skills_rel: &[".gemini", "antigravity", "skills"],
+        config_rel: &[".gemini", "config", "mcp_config.json"],
+        skills_rel: &[".gemini", "config", "skills"],
     },
     McpTargetDescriptor {
         canonical_id: "claude",
@@ -197,20 +197,26 @@ const MCP_TARGETS: &[McpTargetDescriptor] = &[
     McpTargetDescriptor {
         canonical_id: "trae",
         fallback_name: "Trae CLI",
-        config_rel: &[".trae", "settings.json"],
+        config_rel: &[".trae", "traecli.toml"],
         skills_rel: &[".trae", "skills"],
     },
     McpTargetDescriptor {
         canonical_id: "codebuddy",
-        fallback_name: "CodeBuddy / WorkBuddy",
-        config_rel: &[".codebuddy", "settings.json"],
+        fallback_name: "CodeBuddy",
+        config_rel: &[".codebuddy", ".mcp.json"],
         skills_rel: &[".codebuddy", "skills"],
+    },
+    McpTargetDescriptor {
+        canonical_id: "workbuddy",
+        fallback_name: "WorkBuddy",
+        config_rel: &[".workbuddy", "mcp.json"],
+        skills_rel: &[".workbuddy", "skills"],
     },
     McpTargetDescriptor {
         canonical_id: "kimi",
         fallback_name: "Kimi Code CLI",
-        config_rel: &[".kimi", "mcp.json"],
-        skills_rel: &[".kimi", "skills"],
+        config_rel: &[".kimi-code", "mcp.json"],
+        skills_rel: &[".kimi-code", "skills"],
     },
     McpTargetDescriptor {
         canonical_id: "qwen",
@@ -239,7 +245,7 @@ const MCP_TARGETS: &[McpTargetDescriptor] = &[
     McpTargetDescriptor {
         canonical_id: "cline",
         fallback_name: "Cline CLI",
-        config_rel: &[".cline", "mcp_settings.json"],
+        config_rel: &[".cline", "data", "settings", "cline_mcp_settings.json"],
         skills_rel: &[".cline", "skills"],
     },
 ];
@@ -248,7 +254,8 @@ fn canonical_client_id(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "claude-code" | "claude" => "claude".to_owned(),
         "gemini-cli" | "gemini" => "gemini".to_owned(),
-        "workbuddy" | "codebuddy" => "codebuddy".to_owned(),
+        "workbuddy" => "workbuddy".to_owned(),
+        "codebuddy" => "codebuddy".to_owned(),
         "traecli" | "trae" => "trae".to_owned(),
         "qodercli" | "qoder" => "qoder".to_owned(),
         other => other.to_owned(),
@@ -318,7 +325,9 @@ fn resolve_provision_target(
     canonical_id: &str,
     home_dir: &Path,
 ) -> ProvisionTarget {
-    if dock.registry().cli_spec(canonical_id).is_some() {
+    if canonical_id == "workbuddy" {
+        ProvisionTarget::app("workbuddy").with_home_override(home_dir)
+    } else if dock.registry().cli_spec(canonical_id).is_some() {
         ProvisionTarget::cli(canonical_id).with_home_override(home_dir)
     } else {
         ProvisionTarget::acp(canonical_id).with_home_override(home_dir)
@@ -345,7 +354,18 @@ fn build_item_dto(
     installed: bool,
     command_preview: &str,
 ) -> McpIntegrationItemDto {
-    let config_path = join_segments(&env.home_dir, desc.config_rel);
+    let config_path = if desc.canonical_id == "opencode" {
+        let oc_dir = env.home_dir.join(".config").join("opencode");
+        let jsonc_path = oc_dir.join("opencode.jsonc");
+        let json_path = oc_dir.join("opencode.json");
+        if jsonc_path.exists() && !json_path.exists() {
+            jsonc_path
+        } else {
+            json_path
+        }
+    } else {
+        join_segments(&env.home_dir, desc.config_rel)
+    };
     let skill_dir =
         join_segments(&env.home_dir, desc.skills_rel).join(TUULIK_SKILL_DIR);
 
@@ -361,7 +381,10 @@ fn build_item_dto(
     }
 }
 
-async fn detect_installed_client_ids(dock: &AiDock) -> BTreeSet<String> {
+async fn detect_installed_client_ids(
+    dock: &AiDock,
+    home_dir: &Path,
+) -> BTreeSet<String> {
     let opts = DetectOptions {
         check_version: false,
         concurrency: 6,
@@ -384,6 +407,9 @@ async fn detect_installed_client_ids(dock: &AiDock) -> BTreeSet<String> {
             detected.insert(canonical_client_id(&report.spec_id));
         }
     }
+    if home_dir.join(".workbuddy").is_dir() {
+        detected.insert("workbuddy".to_owned());
+    }
     detected
 }
 
@@ -405,7 +431,7 @@ pub async fn list_mcp_integrations_with_env(
     let detected_set = if let Some(explicit) = detected_override {
         explicit
     } else {
-        owned_detected = detect_installed_client_ids(dock).await;
+        owned_detected = detect_installed_client_ids(dock, &env.home_dir).await;
         &owned_detected
     };
 
@@ -467,7 +493,7 @@ async fn finalize_mcp_item(
     let detected = if let Some(val) = detected_override {
         val
     } else {
-        detect_installed_client_ids(dock)
+        detect_installed_client_ids(dock, &env.home_dir)
             .await
             .contains(desc.canonical_id)
     };
@@ -619,21 +645,41 @@ mod tests {
             serde_json::to_string_pretty(&serde_json::json!({
                 "model": "sonnet",
                 "mcp": {
-                    "otherTool": { "type": "local", "command": ["other"] }
+                    "servers": {
+                        "otherTool": { "type": "local", "command": ["other"] }
+                    }
                 }
             }))
             .unwrap(),
         )
         .expect("seed opencode json");
 
-        for client_id in
-            ["agy", "claude-code", "gemini-cli", "opencode", "cline"]
-        {
+        for client_id in [
+            "agy",
+            "claude-code",
+            "gemini-cli",
+            "opencode",
+            "cline",
+            "codebuddy",
+            "workbuddy",
+        ] {
             let installed =
                 install_mcp_integration_with_env(client_id, &env, Some(true))
                     .await
                     .expect("install");
             assert!(installed.installed, "{client_id} should be installed");
+            if client_id == "codebuddy" {
+                assert_eq!(
+                    PathBuf::from(&installed.config_path),
+                    tmp.path().join(".codebuddy/.mcp.json")
+                );
+            } else if client_id == "workbuddy" {
+                assert_eq!(
+                    PathBuf::from(&installed.config_path),
+                    tmp.path().join(".workbuddy/mcp.json")
+                );
+            }
+            assert!(PathBuf::from(&installed.config_path).is_file());
             let skill_dir = PathBuf::from(
                 installed.plugin_path.as_deref().expect("skill path"),
             );
@@ -668,8 +714,12 @@ mod tests {
         )
         .expect("parse opencode");
         assert_eq!(opencode_after["model"], "sonnet");
-        assert!(opencode_after["mcp"]["otherTool"].is_object());
-        assert!(opencode_after["mcp"].get("tuulik__mail").is_none());
+        assert!(opencode_after["mcp"]["servers"]["otherTool"].is_object());
+        assert!(
+            opencode_after["mcp"]["servers"]
+                .get("tuulik__mail")
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -721,7 +771,7 @@ args = [\"-y\", \"@upstash/context7-mcp\"]
         let cursor_dir = tmp.path().join(".cursor");
         fs::create_dir_all(&cursor_dir).expect("mkdir .cursor");
         let mcp_json = cursor_dir.join("mcp.json");
-        let broken = "{ // invalid jsonc\n  \"mcpServers\": {}\n}\n";
+        let broken = "{ \"mcpServers\": [ unclosed\n";
         fs::write(&mcp_json, broken).expect("seed broken json");
 
         let err = install_mcp_integration_with_env("cursor", &env, Some(true))

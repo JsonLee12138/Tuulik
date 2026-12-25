@@ -627,10 +627,7 @@ fn parse_proxy_url(
     let (credentials, http_basic_auth) =
         if !parsed.username().is_empty() || parsed.password().is_some() {
             let user = percent_decode_utf8(parsed.username());
-            let pass = parsed
-                .password()
-                .map(percent_decode_utf8)
-                .unwrap_or_default();
+            let pass = parsed.password().map_or_default(percent_decode_utf8);
             let raw_pair = Zeroizing::new(format!("{user}:{pass}"));
             let encoded = Zeroizing::new(format!(
                 "Basic {}",

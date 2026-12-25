@@ -1081,6 +1081,7 @@
       "refresh": "새로고침",
       "retry": "감지 다시 시도",
       "copyCommand": "명령 복사",
+      "copyPrompt": "AI 설정 프롬프트 복사",
       "installCli": "CLI 설치",
       "installPlugin": "Plugin + MCP 설치",
       "installMcpAndSkill": "MCP + Skill 설치",
@@ -1093,7 +1094,16 @@
       "installed": "{{name}}에 Tuulik 통합을 설치했습니다",
       "uninstalled": "{{name}}에서 Tuulik 통합을 제거했습니다 (다른 설정은 유지)",
       "commandCopied": "MCP 명령을 클립보드에 복사했습니다",
+      "promptCopied": "MCP 설정 프롬프트를 복사했습니다. AI 도우미에 붙여넣어 설정하세요",
       "copyFailed": "명령을 클립보드에 복사하지 못했습니다"
+    },
+    "prompt": {
+      "intro": "기존 설정을 유지한 채 Tuulik MCP 서버를 현재 사용 중인 MCP 설정 파일에 직접 추가해 주세요. Tuulik CLI 설치 명령을 호출할 필요는 없습니다.",
+      "serverName": "서버 이름",
+      "transport": "전송 방식",
+      "command": "명령",
+      "args": "인자",
+      "jsonHeading": "표준 JSON 설정 참고(TOML/YAML 등 다른 형식을 쓴다면 맞게 변환하세요):"
     },
     "errors": {
       "loadTitle": "호스트 MCP 통합을 감지하지 못했습니다"

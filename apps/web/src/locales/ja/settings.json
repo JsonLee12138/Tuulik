@@ -1081,6 +1081,7 @@
       "refresh": "更新",
       "retry": "検出を再試行",
       "copyCommand": "コマンドをコピー",
+      "copyPrompt": "AI 設定プロンプトをコピー",
       "installCli": "CLI をインストール",
       "installPlugin": "プラグイン + MCP をインストール",
       "installMcpAndSkill": "MCP + スキルをインストール",
@@ -1093,7 +1094,16 @@
       "installed": "{{name}} 向けの Tuulik 連携をインストールしました",
       "uninstalled": "{{name}} から Tuulik 連携を削除しました（その他の設定は保持）",
       "commandCopied": "MCP コマンドをクリップボードにコピーしました",
+      "promptCopied": "MCP 設定プロンプトをコピーしました。AI アシスタントに貼り付けて設定できます",
       "copyFailed": "コマンドのクリップボードコピーに失敗しました"
+    },
+    "prompt": {
+      "intro": "既存の設定を残したまま、Tuulik MCP サーバーをあなたの MCP 設定ファイルに直接追加してください。Tuulik CLI のインストールコマンドを実行する必要はありません。",
+      "serverName": "サーバー名",
+      "transport": "トランスポート",
+      "command": "コマンド",
+      "args": "引数",
+      "jsonHeading": "標準 JSON 設定の例（TOML/YAML など別の形式の場合は適宜変換してください）："
     },
     "errors": {
       "loadTitle": "ホスト MCP 連携の検出に失敗しました"

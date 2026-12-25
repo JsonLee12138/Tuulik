@@ -1,6 +1,6 @@
 {
   "name": "@tuulik/web",
-  "version": "1.4.1-beta.3",
+  "version": "1.4.1-beta.4",
   "private": true,
   "type": "module",
   "scripts": {

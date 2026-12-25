@@ -11,14 +11,14 @@ members = [
 ]
 
 [workspace.package]
-version = "1.4.1-beta.3"
+version = "1.4.1-beta.4"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.100.1"
 license = "GPL-3.0-only"
 repository = "https://github.com/JsonLee12138/Tuulik.git"
 
 [workspace.dependencies]
-ai-dock = { version = "0.2.0", default-features = false }
+ai-dock = { version = "0.2.1", default-features = false }
 r-updater = { path = "crates/r-updater" }
 tuulik-core = { path = "crates/tuulik-core" }
 tuulik-mail = { path = "crates/tuulik-mail" }
@@ -114,6 +114,8 @@ allow_attributes_without_reason = "deny"
 #   redundant_pub_crate        - mutually exclusive with rustc's
 #                                `unreachable_pub` on items in private modules
 #                                (rust-lang/rust-clippy#5369).
+#   assert_is_empty            - `assert!(slice.is_empty())` reads cleaner than
+#                                turbofish empty array literals in tests.
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
@@ -128,6 +130,7 @@ too_many_lines = "allow"
 option_if_let_else = "allow"
 multiple_crate_versions = "allow"
 redundant_pub_crate = "allow"
+assert_is_empty = "allow"
 
 [profile.dev]
 debug = "line-tables-only"

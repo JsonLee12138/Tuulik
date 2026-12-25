@@ -537,8 +537,7 @@ impl Storage {
             }
             let domain = bucket
                 .first()
-                .map(|r| r.from_domain.trim().to_ascii_lowercase())
-                .unwrap_or_default();
+                .map_or_default(|r| r.from_domain.trim().to_ascii_lowercase());
             if is_sender_whitelisted(&whitelist, &sender, &domain) {
                 continue;
             }

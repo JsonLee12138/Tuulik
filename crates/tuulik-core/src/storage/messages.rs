@@ -857,10 +857,7 @@ impl Storage {
             msg.cached_translation_langs =
                 self.list_message_translation_langs(&msg.id)?;
         }
-        let subject = messages
-            .first()
-            .map(|m| m.subject.clone())
-            .unwrap_or_default();
+        let subject = messages.first().map_or_default(|m| m.subject.clone());
         let oldest_received_at = messages.first().map_or(0, |m| m.received_at);
         let message_count = messages.len();
         Ok(Some(ThreadMessagesResponseDto {

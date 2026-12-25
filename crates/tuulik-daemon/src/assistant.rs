@@ -349,8 +349,7 @@ impl AssistantRuntime {
         let existing_history = self
             .service
             .get_assistant_thread(&thread_id)
-            .map(|d| d.messages)
-            .unwrap_or_default();
+            .map_or_default(|d| d.messages);
 
         let user_msg_id = format!("amsg-u-{}", Uuid::new_v4());
         let assistant_msg_id = format!("amsg-a-{}", Uuid::new_v4());
@@ -499,7 +498,7 @@ impl AssistantRuntime {
             }
 
             let mut final_blocks =
-                acc_blocks.lock().map(|g| g.clone()).unwrap_or_default();
+                acc_blocks.lock().map_or_default(|g| g.clone());
             let fallback_tool_status =
                 if outcome.is_ok() && !cancel.is_cancelled() {
                     AssistantToolStatus::Completed
@@ -519,8 +518,7 @@ impl AssistantRuntime {
                     _ => {}
                 }
             }
-            let mut final_text =
-                acc_text.lock().map(|g| g.clone()).unwrap_or_default();
+            let mut final_text = acc_text.lock().map_or_default(|g| g.clone());
 
             match outcome {
                 Ok(out) => {

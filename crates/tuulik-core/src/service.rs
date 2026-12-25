@@ -1729,8 +1729,7 @@ impl TuulikService {
         let policy = self
             .lock_storage()
             .and_then(|s| s.get_approval_policy())
-            .map(|p| p.to_batched_policy())
-            .unwrap_or_default();
+            .map_or_default(|p| p.to_batched_policy());
         evaluate_mcp_tool_call(
             tool_name,
             access_mode,

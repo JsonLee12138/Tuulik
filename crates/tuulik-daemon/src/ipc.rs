@@ -1360,8 +1360,7 @@ impl IpcDispatcher {
                         account_id: Some(first.account_id.clone()),
                     },
                 )
-                .ok()
-                .is_some_and(|list| {
+                .is_ok_and(|list| {
                     list.states
                         .iter()
                         .any(|s| s.folder_role == tuulik_core::FolderRole::Sent)
@@ -3275,8 +3274,7 @@ impl IpcDispatcher {
                             result
                                 .get("proposalId")
                                 .and_then(Value::as_str)
-                                .map(|id| vec![id.to_owned()])
-                                .unwrap_or_default()
+                                .map_or_default(|id| vec![id.to_owned()])
                         });
                     let pending_count =
                         u32::try_from(proposal_ids.len()).unwrap_or(u32::MAX);

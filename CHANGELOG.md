@@ -2,6 +2,16 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.4.1-beta.4] - 2026-12-25
+
+### Features
+
+- Add a one-click "Copy AI setup prompt" (`复制配置提示词`) action on the MCP Integrations settings page (`apps/web/src/lib/mcp-prompt.ts`, `McpSettingsPanel`) with `zh-CN` / `en` / `ja` / `ko` localization and JSON-escaped stdio `mcpServers` config so external AI assistants can configure Tuulik MCP directly without invoking a CLI installer.
+
+### Improvements
+
+- Upgrade `ai-dock` from `0.2.0` to `0.2.1` and bump workspace Rust toolchain/MSRV from `1.97` to `1.100.1`; align MCP integration client paths (`agy`, `trae`, `codebuddy`, `kimi`, `cline`, `opencode.jsonc`) and split desktop `WorkBuddy` (`ProvisionTarget::app("workbuddy")`) from `CodeBuddy`.
+
 ## [1.4.1-beta.3] - 2026-12-25
 
 ### Features

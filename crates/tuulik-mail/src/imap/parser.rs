@@ -83,8 +83,7 @@ pub fn parse_rfc5322_message(
         || {
             body_html
                 .as_deref()
-                .map(tuulik_core::strip_html_to_plain_text)
-                .unwrap_or_default()
+                .map_or_default(tuulik_core::strip_html_to_plain_text)
         },
         std::borrow::Cow::into_owned,
     );
@@ -482,13 +481,12 @@ pub(crate) fn parse_probe_metadata_item(
     let remote_msg_id =
         extract_u64_field(&item.header, "X-GM-MSGID").map(|id| id.to_string());
     let gmail_labels = extract_parenthesized_after(&item.header, "X-GM-LABELS")
-        .map(|raw| {
+        .map_or_default(|raw| {
             parse_imap_list_tokens(raw)
                 .into_iter()
                 .map(|tok| resolve_literal_token(&tok, &item.literals))
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
 
     Some(ProbedMessageMeta {
         uid,
@@ -583,13 +581,12 @@ pub(crate) fn parse_fetch_item(
         extract_u64_field(&item.header, "X-GM-MSGID").map(|id| id.to_string());
     let internal_date_epoch = extract_internal_date(&item.header);
     let gm_labels = extract_parenthesized_after(&item.header, "X-GM-LABELS")
-        .map(|raw| {
+        .map_or_default(|raw| {
             parse_imap_list_tokens(raw)
                 .into_iter()
                 .map(|tok| resolve_literal_token(&tok, &item.literals))
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
 
     let (raw_body, body_truncated) = assemble_fetch_body_bytes(&item.literals);
     let mut env = match raw_decoder {

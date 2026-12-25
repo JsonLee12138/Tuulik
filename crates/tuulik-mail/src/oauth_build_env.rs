@@ -163,9 +163,7 @@ where
     let dotenv_vars = if gated_mode {
         HashMap::new()
     } else {
-        dotenv_contents
-            .map(parse_whitelisted_dotenv)
-            .unwrap_or_default()
+        dotenv_contents.map_or_default(parse_whitelisted_dotenv)
     };
 
     let read_process = |key: &str| -> Option<String> {

@@ -938,8 +938,7 @@ impl SyncSupervisorHandle {
         let mut accounts: Vec<AccountRuntimeStatus> = self
             .statuses
             .read()
-            .map(|guard| guard.values().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|guard| guard.values().cloned().collect());
         accounts.sort_by(|a, b| {
             a.email
                 .cmp(&b.email)

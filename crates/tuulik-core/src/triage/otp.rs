@@ -365,16 +365,11 @@ fn is_false_positive(
     }
 
     // 6. CSS / HTML numeric units or dimensions (e.g. `rgba(1234)` or `width=1200`).
-    if before_lower.contains("width")
+    before_lower.contains("width")
         || before_lower.contains("height")
         || before_lower.contains("rgb")
         || before_lower.contains("color")
         || before_lower.contains("font-size")
-    {
-        return true;
-    }
-
-    false
 }
 
 fn score_candidate(

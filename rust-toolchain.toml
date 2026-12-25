@@ -1,6 +1,6 @@
 # Pinned workspace MSRV toolchain so every machine and CI runner uses
 # the same rustc, clippy, and rustfmt versions.
 [toolchain]
-channel = "1.97"
+channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]

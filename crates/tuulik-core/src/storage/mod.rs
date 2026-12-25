@@ -350,11 +350,10 @@ pub(super) fn decode_imap_mutf7_lossy(raw: &str) -> String {
         }
         Some(
             out_bytes
-                .chunks_exact(2)
-                .filter_map(|c| match c {
-                    &[hi, lo] => Some(u16::from_be_bytes([hi, lo])),
-                    _ => None,
-                })
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[hi, lo]| u16::from_be_bytes([hi, lo]))
                 .collect(),
         )
     }

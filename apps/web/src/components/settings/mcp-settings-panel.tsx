@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
+import { buildMcpSetupPrompt } from "@/lib/mcp-prompt";
 import { cn } from "@/lib/utils";
 import { useCliInstallStatus, useInstallCliCommand } from "@/services/queries/cli-install";
 import { sanitizeCredentialError } from "@/services/queries/credentials";
@@ -165,6 +166,11 @@ export function McpSettingsPanel() {
   const data = integrationsQuery.data ?? null;
   const cliInstalled = cliStatusQuery.data?.installed ?? data?.cliInstalled ?? false;
 
+  const mcpCommand =
+    (cliStatusQuery.data?.inPath ? data?.cliCommandName : cliStatusQuery.data?.installPath) ||
+    data?.cliCommandName ||
+    "tuulik";
+
   async function handleInstallCli() {
     try {
       await installCliMutation.mutateAsync();
@@ -231,6 +237,30 @@ export function McpSettingsPanel() {
       toast.add({
         type: "success",
         title: t("mcp.toasts.commandCopied"),
+      });
+    } catch {
+      toast.add({
+        type: "error",
+        title: t("mcp.toasts.copyFailed"),
+      });
+    }
+  }
+
+  async function handleCopySetupPrompt() {
+    const prompt = buildMcpSetupPrompt(mcpCommand, {
+      intro: t("mcp.prompt.intro"),
+      serverName: t("mcp.prompt.serverName"),
+      transport: t("mcp.prompt.transport"),
+      command: t("mcp.prompt.command"),
+      args: t("mcp.prompt.args"),
+      jsonHeading: t("mcp.prompt.jsonHeading"),
+    });
+
+    try {
+      await navigator.clipboard.writeText(prompt);
+      toast.add({
+        type: "success",
+        title: t("mcp.toasts.promptCopied"),
       });
     } catch {
       toast.add({
@@ -331,20 +361,37 @@ export function McpSettingsPanel() {
                 </Badge>
               )}
             </div>
-            <AnimatedIconButton
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              onClick={() => {
-                void handleCopyCommand(`${data?.cliCommandName ?? "tuulik"} mcp`);
-              }}
-              renderIcon={(iconProps) => (
-                <CopyIcon size={12} className="mr-1 size-3" {...iconProps} />
-              )}
-            >
-              {t("mcp.actions.copyCommand")}
-            </AnimatedIconButton>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <AnimatedIconButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => {
+                  void handleCopyCommand(`${data?.cliCommandName ?? "tuulik"} mcp`);
+                }}
+                renderIcon={(iconProps) => (
+                  <CopyIcon size={12} className="mr-1 size-3" {...iconProps} />
+                )}
+              >
+                {t("mcp.actions.copyCommand")}
+              </AnimatedIconButton>
+              <AnimatedIconButton
+                type="button"
+                data-testid="mcp-copy-prompt-btn"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => {
+                  void handleCopySetupPrompt();
+                }}
+                renderIcon={(iconProps) => (
+                  <CopyIcon size={12} className="mr-1 size-3" {...iconProps} />
+                )}
+              >
+                {t("mcp.actions.copyPrompt")}
+              </AnimatedIconButton>
+            </div>
           </div>
 
           {!cliInstalled && (
@@ -489,22 +536,37 @@ export function McpSettingsPanel() {
               <p className="text-sm font-medium text-foreground">{t("mcp.empty.title")}</p>
               <p className="text-xs text-muted-foreground">{t("mcp.empty.description")}</p>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={integrationsQuery.isFetching}
-              onClick={() => {
-                void integrationsQuery.refetch();
-              }}
-            >
-              {integrationsQuery.isFetching ? (
-                <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
-              ) : (
-                <RefreshCwIcon className="mr-1.5 size-3.5" />
-              )}
-              {t("mcp.actions.refresh")}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <AnimatedIconButton
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  void handleCopySetupPrompt();
+                }}
+                renderIcon={(iconProps) => (
+                  <CopyIcon size={14} className="mr-1.5 size-3.5" {...iconProps} />
+                )}
+              >
+                {t("mcp.actions.copyPrompt")}
+              </AnimatedIconButton>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={integrationsQuery.isFetching}
+                onClick={() => {
+                  void integrationsQuery.refetch();
+                }}
+              >
+                {integrationsQuery.isFetching ? (
+                  <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCwIcon className="mr-1.5 size-3.5" />
+                )}
+                {t("mcp.actions.refresh")}
+              </Button>
+            </div>
           </CardContent>
         </Card>
       ) : (

@@ -547,9 +547,27 @@ describe("Full-Page /settings Route & Panels (JSO-413)", () => {
 
   it("lists external MCP integrations and supports install and uninstall in MCP tab", async () => {
     const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
     renderSettingsRouter("/settings?tab=mcp");
 
     expect(await screen.findByText("外部 Agent MCP 与插件一键集成")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("mcp-copy-prompt-btn"));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const copiedPrompt = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(copiedPrompt).toContain('"mcpServers"');
+    expect(copiedPrompt).toContain('"tuulik"');
+    expect(copiedPrompt).toContain('"args"');
+    expect(copiedPrompt).toContain('"mcp"');
+    expect(
+      await screen.findByText("已复制 MCP 配置提示词，可直接粘贴给 AI 助手配置"),
+    ).toBeInTheDocument();
 
     // Supported MCP Tools panel is collapsed by default and toggles open/closed
     const toolsToggle = screen.getByTestId("mcp-tools-toggle");

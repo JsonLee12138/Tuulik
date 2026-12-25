@@ -491,7 +491,7 @@ impl LocalLlmManager {
         self.cancel_download();
 
         if let Some(tier) = req.tier {
-            let running_this = self.state.lock().ok().is_some_and(|g| {
+            let running_this = self.state.lock().is_ok_and(|g| {
                 g.server.as_ref().is_some_and(|s| s.tier == tier)
             });
             if running_this {
@@ -700,8 +700,7 @@ impl LocalLlmManager {
                     }
                     let expired = last_used_at
                         .lock()
-                        .ok()
-                        .is_some_and(|ts| ts.elapsed() >= idle_limit);
+                        .is_ok_and(|ts| ts.elapsed() >= idle_limit);
                     if expired {
                         if let Some(state_arc) = weak_state.upgrade() {
                             tracing::info!(

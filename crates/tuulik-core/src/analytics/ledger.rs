@@ -85,8 +85,7 @@ impl Storage {
         let subject_fp = if record.subject_fingerprint.trim().is_empty() {
             msg_meta
                 .as_ref()
-                .map(|(_, subj)| compute_subject_fingerprint(subj))
-                .unwrap_or_default()
+                .map_or_default(|(_, subj)| compute_subject_fingerprint(subj))
         } else {
             record.subject_fingerprint.clone()
         };

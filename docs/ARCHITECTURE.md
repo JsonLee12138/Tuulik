@@ -108,7 +108,7 @@ flowchart TB
 ```text
 Tuulik/
 ├── Cargo.toml                  # 6-Crate Workspace (edition = "2024", resolver = "3", license = "GPL-3.0-only")
-├── rust-toolchain.toml         # 固定 Rust 版本 (1.97 + clippy + rustfmt)
+├── rust-toolchain.toml         # 固定 Rust 版本 (1.100.1 + clippy + rustfmt)
 ├── rustfmt.toml                # max_width = 80, stable options only
 ├── .cargo/config.toml          # `cargo xtask` alias
 ├── LICENSE                     # GPL-3.0-only

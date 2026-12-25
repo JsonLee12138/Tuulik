@@ -372,9 +372,9 @@ dependencies = [
 
 [[package]]
 name = "ai-dock"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57b2350f32f45ffd3866f49d0756b514377cc044c4022c132be94e6f79667e9a"
+checksum = "9b4bcc72b5870476db0195635a47e38485a9ef602c80fa38a1ad0009e927c1f7"
 dependencies = [
  "adk-agent",
  "adk-core",
@@ -397,7 +397,6 @@ dependencies = [
  "tokio-util",
  "toml_edit 0.22.27",
  "url",
- "zeroize",
 ]
 
 [[package]]
@@ -4431,7 +4430,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "r-updater"
-version = "1.4.1-beta.3"
+version = "1.4.1-beta.4"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -6453,7 +6452,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tuulik-ai"
-version = "1.4.1-beta.3"
+version = "1.4.1-beta.4"
 dependencies = [
  "ai-dock",
  "ort",
@@ -6474,7 +6473,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-app"
-version = "1.4.1-beta.3"
+version = "1.4.1-beta.4"
 dependencies = [
  "ai-dock",
  "base64 0.22.1",
@@ -6508,7 +6507,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-core"
-version = "1.4.1-beta.3"
+version = "1.4.1-beta.4"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -6530,7 +6529,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-daemon"
-version = "1.4.1-beta.3"
+version = "1.4.1-beta.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6559,7 +6558,7 @@ dependencies = [
 
 [[package]]
 name = "tuulik-mail"
-version = "1.4.1-beta.3"
+version = "1.4.1-beta.4"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
@@ -7748,7 +7747,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.4.1-beta.3"
+version = "1.4.1-beta.4"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

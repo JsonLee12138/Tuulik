@@ -1081,6 +1081,7 @@
       "refresh": "Refresh",
       "retry": "Retry detection",
       "copyCommand": "Copy command",
+      "copyPrompt": "Copy AI setup prompt",
       "installCli": "Install CLI",
       "installPlugin": "Install Plugin + MCP",
       "installMcpAndSkill": "Install MCP + Skill",
@@ -1093,7 +1094,16 @@
       "installed": "Installed Tuulik integration for {{name}}",
       "uninstalled": "Removed Tuulik integration from {{name}} (other settings preserved)",
       "commandCopied": "Copied MCP command to clipboard",
+      "promptCopied": "Copied MCP setup prompt — paste it to your AI assistant to configure",
       "copyFailed": "Failed to copy command to clipboard"
+    },
+    "prompt": {
+      "intro": "Please add the Tuulik MCP server directly to your MCP config file while keeping all existing entries. No CLI installer invocation is needed.",
+      "serverName": "Server name",
+      "transport": "Transport",
+      "command": "Command",
+      "args": "Args",
+      "jsonHeading": "Standard JSON config reference (adapt if your client uses TOML/YAML or another schema):"
     },
     "errors": {
       "loadTitle": "Failed to detect host MCP integrations"

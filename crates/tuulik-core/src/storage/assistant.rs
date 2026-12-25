@@ -329,8 +329,7 @@ impl Storage {
 
         let messages = self
             .get_assistant_thread(tid)?
-            .map(|detail| detail.messages)
-            .unwrap_or_default();
+            .map_or_default(|detail| detail.messages);
         Ok((reverted_count, content_text, messages))
     }
 
