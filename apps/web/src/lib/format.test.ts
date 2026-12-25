@@ -26,6 +26,7 @@ import {
   hitRateToPercent,
   isDestructiveApprovalKind,
 } from "./format";
+import { formatCleanupError } from "@/services/queries/cleanup";
 import { i18n } from "./i18n";
 
 describe("Presentation format helpers", () => {
@@ -234,7 +235,16 @@ describe("Presentation format helpers", () => {
     expect(formatUserFacingSyncError("未知中文报错")).toBe(
       "Mail sync is temporarily unavailable. Please check your network or account settings.",
     );
-    await i18n.changeLanguage("zh-CN");
+    await i18n.changeLanguage("ja");
+
+    try {
+      expect(formatUserFacingSyncError("未知中文报错", "アーカイブに失敗しました")).toBe(
+        "アーカイブに失敗しました",
+      );
+      expect(formatCleanupError("未知中文报错", "整理に失敗しました")).toBe("整理に失敗しました");
+    } finally {
+      await i18n.changeLanguage("zh-CN");
+    }
 
     // Untrusted fallback must never bypass sanitization or expose jargon/secrets
     const rawDanger = "Rust panic in tokio worker api_key=sk-live1234567890";
