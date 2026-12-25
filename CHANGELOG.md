@@ -2,6 +2,16 @@
 
 All notable changes to Tuulik are documented in this file.
 
+## [1.4.1-beta.3] - 2026-12-25
+
+### Features
+
+- Add full Japanese (`ja`) and Korean (`ko`) UI locales across all 13 web i18n namespaces, `x18n` checks, General Settings language selector, system locale normalization, and BCP 47 time formatting (`#1`).
+
+### Fixes
+
+- Preserve localized Japanese (Kanji) error fallback messages in sync and cleanup error formatters instead of discarding them to generic fallbacks (`formatUserFacingSyncError`, `formatCleanupError`).
+
 ## [1.4.1-beta.2] - 2026-12-24
 
 ### Improvements
